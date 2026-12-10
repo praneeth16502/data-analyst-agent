@@ -1,0 +1,44 @@
+from agent.checks import check_provenance, extract_numbers, is_rounded_copy, reproduction_count
+from agent.schemas import AgentAnswer
+
+
+def answer(**kw):
+    base = {"status": "answered", "answer": "x", "result": 1.0, "key_numbers": [{"label": "n", "value": 1.0}],
+            "assumptions": [], "confidence": "high", "clarifying_question": None}
+    return AgentAnswer.model_validate({**base, **kw})
+
+
+def test_extract_numbers_handles_commas_decimals_negatives_and_scientific():
+    text = "total 9,696,548.40 rows (1067371, 9) share 0.2351 loss -678328.75 big 1.07e+06"
+    assert extract_numbers(text) == [9696548.40, 1067371, 9, 0.2351, -678328.75, 1.07e6]
+
+
+def test_rounded_copy_accepts_rounding_but_not_different_numbers():
+    assert is_rounded_copy(9696548.4, 9696548.399999998)   # float noise
+    assert is_rounded_copy(9696548, 9696548.4)               # rounded to whole pounds
+    assert is_rounded_copy(23.5, 0.2351)                     # fraction printed, percent reported
+    assert is_rounded_copy(678328.75, -678328.75)            # sign flipped (a "loss" reported as positive)
+    assert not is_rounded_copy(9728547.73, 9696548.40)       # a different (0.3% off) number
+    assert is_rounded_copy(9.7, 9.65)                        # 9.65 rounds (half up) to 9.7
+    assert not is_rounded_copy(9.7, 9.64)                    # 9.64 rounds to 9.6, so 9.7 is not a copy of it
+    assert is_rounded_copy(351, 350.75)                      # whole-number rounding is allowed...
+    assert not is_rounded_copy(352, 350.75)                  # ...but only to the nearest whole number
+    assert not is_rounded_copy(9_700_000, 9_696_548.40)      # a "round" number is not a copy
+
+
+def test_provenance_flags_invented_numbers_and_names():
+    out = ["net revenue: 9,696,548.40\n", "United Kingdom 8000000\nEIRE 300000\n"]
+    ok = answer(result=9696548.4, key_numbers=[{"label": "rev", "value": 9696548.4}])
+    assert check_provenance(ok, out) == []
+    bad = answer(result=9700000.0, key_numbers=[{"label": "rev", "value": 9696548.4}, {"label": "x", "value": 42}])
+    problems = check_provenance(bad, out)
+    assert len(problems) == 2 and "9700000" in problems[0] + problems[1]
+    names = answer(result=["United Kingdom", "Germany"], key_numbers=[{"label": "uk", "value": 8000000}])
+    assert check_provenance(names, out) == ["result item 'Germany' does not appear in any printed output "
+                                            "(print it in full; long text may be cut off in tables)."]
+
+
+def test_reproduction_counts_separate_runs():
+    assert reproduction_count(9696548.4, ["a 9696548.40", "b 9696548.4", "c 1"]) == 2
+    assert reproduction_count(["UK", "EIRE"], ["UK EIRE", "UK only"]) == 1
+    assert reproduction_count(None, ["anything"]) == 0

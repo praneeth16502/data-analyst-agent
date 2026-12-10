@@ -28,6 +28,9 @@ class AgentAnswer(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
     confidence: Literal["high", "medium", "low"]
     clarifying_question: Optional[str] = None
+    # Set by our code, never by the model (submit_answer's strict schema has no such fields).
+    needs_review: bool = False
+    code_checks: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def status_matches_fields(self):

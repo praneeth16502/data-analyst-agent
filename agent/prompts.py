@@ -9,7 +9,7 @@ How to work:
 - Use the `run_python` tool to run code. Every call starts a fresh Python process: re-create any variable you need, and print() what you want to see. Keep printed output short.
 - Before computing, check how the relevant columns actually look. Real data is messy: look for things like returns or cancellations, duplicated rows, rows that are not real business records (fees, tests, adjustments), missing values, overlapping sources, and periods that are only partly covered.
 - Make a reasonable, explicit choice for each such issue and record it as an assumption.
-- When you are done, call `submit_answer` exactly once. Every number in `key_numbers` and `result` must be copied from output you printed, not computed in your head.
+- When you are done, call `submit_answer`. Every number in `key_numbers` and `result` must be copied from output you printed, not computed in your head; the answer is checked against your printed output and rejected if a value cannot be found there. If it is rejected, fix the listed problems and submit again.
 
 Status:
 - "answered": you computed a result you can stand behind.
@@ -38,7 +38,7 @@ _NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
 SUBMIT_ANSWER_TOOL = {"type": "function", "function": {
     "name": "submit_answer",
-    "description": "Submit the final answer. Call exactly once, after your analysis is complete.",
+    "description": "Submit the final answer after your analysis is complete. Values are checked against your printed output.",
     "strict": True,
     "parameters": {
         "type": "object",

@@ -9,11 +9,13 @@ import openai
 from pydantic import ValidationError
 
 from agent.prompts import NO_TOOL_CALL_NUDGE, RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL, SYSTEM_PROMPT
-from agent.schemas import AgentAnswer
+from agent.checks import check_provenance, reproduction_count
+from agent.schemas import AgentAnswer, Status
 from agent.tools import profile_text, run_python
 
 DEFAULT_MODEL = "gpt-5"
 MAX_STEPS = 15
+MAX_SUBMISSIONS = 3  # first answer + 2 retries with the problems fed back; then flag for human review
 MAX_COST_USD = 0.50
 TRACE_DIR = Path("traces")
 
@@ -57,13 +59,50 @@ def _save_trace(trace: dict) -> Path:
     return path
 
 
+def review_submission(args: dict, sources: list[str], outputs: list[str],
+                      last_attempt: bool) -> tuple[AgentAnswer | None, list[str]]:
+    """Check a submitted answer in code. Returns (accepted answer or None, problems found).
+
+    Before the last attempt, any problem rejects the answer so the model can fix it.
+    On the last attempt, a well-formed answer is accepted but flagged needs_review, never silently trusted.
+    """
+    args = {k: v for k, v in args.items() if k not in ("needs_review", "code_checks")}  # code-only fields
+    try:
+        candidate = AgentAnswer.model_validate(args)
+    except ValidationError as e:
+        return None, [f"{'.'.join(map(str, err['loc'])) or 'answer'}: {err['msg']}" for err in e.errors()]
+
+    problems = check_provenance(candidate, sources)
+    if problems and not last_attempt:
+        return None, problems
+    if problems:
+        candidate.needs_review = True
+        candidate.code_checks += [f"FAILED provenance: {p}" for p in problems]
+    else:
+        candidate.code_checks.append("provenance: every reported value appears in printed output")
+
+    if candidate.status == Status.answered:
+        runs = reproduction_count(candidate.result, outputs)
+        if runs >= 2:
+            candidate.code_checks.append(f"reproduction: headline result appears in {runs} separate code runs")
+        else:
+            candidate.code_checks.append("reproduction: headline result was computed in only one code run")
+            if candidate.confidence == "high":
+                candidate.confidence = "medium"
+                candidate.code_checks.append("confidence capped from high to medium (result not reproduced)")
+    return candidate, problems
+
+
 def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort: str = "medium",
               client: openai.OpenAI | None = None) -> tuple[AgentAnswer | None, dict]:
     """Answer one question. Returns (answer or None, trace). The trace is always saved."""
+    profile = profile_text(data_path)
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Data profile:\n{profile_text(data_path)}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Data profile:\n{profile}\n\nQuestion: {question}"},
     ]
+    outputs: list[str] = []  # printed output of every code run, in order
+    submissions, gave_up = 0, False
     trace = {"question": question, "data_path": str(data_path), "model": model, "effort": effort,
              "started_at": datetime.now(timezone.utc).isoformat(), "steps": [], "stop_reason": None,
              "answer": None, "price_known": True,
@@ -121,22 +160,33 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                     if name == "run_python":
                         out = run_python(args["code"], data_path)
                         content = _tool_output(out) if out.ok else "ERROR:\n" + _tool_output(out)
+                        if out.stdout.strip():
+                            outputs.append(out.stdout)  # what the model saw; the source of truth for checks
                         record["tool_calls"].append({"name": name, "code": args["code"], "result": out.model_dump()})
                     elif name == "submit_answer":
-                        try:
-                            answer = AgentAnswer.model_validate(args)
+                        submissions += 1
+                        last_attempt = submissions >= MAX_SUBMISSIONS
+                        answer, problems = review_submission(args, [profile, question] + outputs, outputs, last_attempt)
+                        if answer is not None:
                             content = "Answer accepted."
-                        except ValidationError as e:
-                            content = f"ERROR: answer rejected, fix and resubmit:\n{e}"
-                        record["tool_calls"].append({"name": name, "input": args, "accepted": answer is not None,
-                                                     "feedback": None if answer else content})
+                        elif last_attempt:
+                            gave_up = True
+                            content = "Answer rejected and no attempts left; the question goes to human review."
+                        else:
+                            content = ("ERROR: answer rejected, fix and resubmit "
+                                       f"({MAX_SUBMISSIONS - submissions} attempt(s) left):\n- " + "\n- ".join(problems))
+                        record["tool_calls"].append({"name": name, "input": args, "attempt": submissions,
+                                                     "accepted": answer is not None, "problems": problems})
                     else:
                         content = f"ERROR: unknown tool {name!r}."
                 # Every tool call must get a reply message with its id, or the next request is rejected.
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
 
             if answer is not None:
-                trace["stop_reason"] = "submitted"
+                trace["stop_reason"] = "needs_review" if answer.needs_review else "submitted"
+                break
+            if gave_up:
+                trace["stop_reason"] = "needs_review"
                 break
             if totals["cost_usd"] >= MAX_COST_USD:
                 trace["stop_reason"] = "cost_budget"

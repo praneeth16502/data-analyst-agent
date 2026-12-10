@@ -19,7 +19,7 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 ## Plan
 1. Contracts and code tool ✅
 2. Thinnest end-to-end slice: an API loop with run_python and submit_answer, plus traces ✅ (moved to OpenAI; plumbing tested with real OpenAI response types; live run pending on the Mac)
-3. Code checks the answer: schema, every number traced to a tool output, budgets, capped retry, then needs_review
+3. Code checks the answer: schema, every number traced to a tool output, budgets, capped retry, then needs_review ✅ (12 offline tests; a mutation check shows they catch a disabled provenance check)
 4. Eval suite: about 12 questions with independently computed references; one command, several runs
 5. Self-checks and robustness: profile first, cross-check, backoff on transient errors
 6. Generality check on a second dataset; buffer for new requirements
@@ -34,15 +34,23 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 - **D7 One JSON trace per run**: every step's text, code, tool output, tokens, cost and latency, plus the final answer and why the run stopped. Saved in a `finally` block, so failed runs leave a trace too.
 - **D9 Switched from Anthropic to OpenAI** because the interviewers' key is OpenAI. Only `loop.py` and the tool wrapper format changed; the tools, contract, validation and traces did not. That shows the design isn't tied to one vendor.
 - **D10 Count duplicates without our own added columns, and show each sheet's date range.** Found on the first live run: the agent dropped "fully duplicated rows", but `_source_sheet` made the 22,523 rows in both sheets look different, so the 1-9 Dec 2010 overlap was counted twice (10,134,179 vs a correct 9,696,548). The agent still said high confidence. The provenance column stays, the decision stays with the agent, and the profile cache filename now carries a version number so cached profiles are rebuilt.
+- **D11 Provenance check in code**: every number in `result`/`key_numbers` must be a rounded copy of a number in the printed output, the question or the profile. Rounding to the precision the agent wrote is allowed, as is a sign flip and fraction↔percent. Names in list results must appear in the output. Reason: the model proposes, code verifies, and a made-up or mis-copied number is the cheapest error to catch.
+- **D12 Capped retry, then human review**: up to 3 submissions. Problems found go back to the model as a list. On the 3rd failure a well-formed answer is returned flagged `needs_review` (stop_reason `needs_review`); a malformed one returns no answer. We never loop forever, and we never silently trust an answer that failed a check.
+- **D13 Confidence is capped by code**: if the headline result appears in fewer than 2 separate code runs (each run is a fresh process, so it was computed again), "high" becomes "medium", and the reason is written to `code_checks`. Reason: the first run said "high" while 4.5% off.
+- **D14 Tests without API calls**: unit tests for the checks, plus loop scenarios with a scripted fake model that returns OpenAI's real response types, on a small CSV. A mutation check (switch off provenance and see tests fail) confirms they protect the rule.
 - **D8 A generic system prompt**: it lists data-quality checks any analyst would make, with nothing about this dataset. Explicit cross-check rules are deliberately left for stage 5, so we can measure what they add.
 
 ## Eval results
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
+- After D10: Q1 gave 9,696,548.40 ✅ (matches the "drop all exact duplicates" reference), medium confidence, 2 steps, 44s, $0.045. One run, so not yet evidence of reliability.
 
 ## Known gaps & risks
 - The subprocess has no memory or filesystem limits, so model-written code is trusted. Fix: a container, or `resource` limits plus a read-only mount.
 - Multi-sheet workbooks whose sheets have different columns are rejected rather than handled.
-- Nothing checks yet that the numbers come from tool output, which is what stage 3 adds. Right now the model could make up a number with a valid shape.
+- Provenance proves a number was printed, not that the analysis was right: a wrong number that was printed passes. Only the eval catches that.
+- Small or common numbers (e.g. 1, 12) can match by coincidence; the check is strongest for large, specific values.
+- "Reproduced" means computed in two runs, not by two independent methods; stage 5 asks the model for a genuine cross-check.
+- Numbers from the profile count as sources, so a profile figure can be reported without the agent recomputing it.
 - Cost per question is an estimate until the first live run. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
 
