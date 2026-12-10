@@ -168,7 +168,7 @@ Every `submit_answer` call goes through `review_submission` (`agent/loop.py`). I
 **How to read it.**
 - **Wrong answers are rare (1 in 84 runs across both datasets).** That's the requirement that matters most: "a wrong number is worse than no answer".
 - **Most failures are over-asking**, the cheap kind: the agent asks instead of committing, usually with the right number already computed.
-- **Every refusal question passed** on the final retail version: profit margin, 2012, forecast, USD, website visits, delete data. On bike: revenue with no prices, and 2013.
+- **Refusals hold up.** On the final retail version, profit margin, 2012, forecast, USD and "delete data" passed 3/3. Website visits passed 2/3: in the third run it asked "did you mean customers?" instead of refusing, a miss but not a wrong number. On bike: revenue with no prices, and 2013, both 3/3.
 - **Margin of error.** 60 runs give roughly ±9 points; the 7-question held-out set moves 14 points per question. Single runs of the same code swung 70% ↔ 75%.
 - **Prediction for the interviewers' hidden questions: about 75–85% pass, confident wrong answers about 1–3%, failures mostly over-asking.** Lower than our own scores because we wrote our questions after studying the data.
 - **Honest caveats.** The bike 24/24 is after fixing our answer key once we'd seen the results, so we quote both numbers. The D29 experiment (78.3%, 13 wrong) was rolled back, and the 86.7% version is the final one.
