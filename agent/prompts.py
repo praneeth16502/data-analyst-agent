@@ -11,10 +11,12 @@ How to work:
 - Make a reasonable, explicit choice for each such issue and record it as an assumption.
 - When you are done, call `submit_answer`. Every number in `key_numbers` and `result` must be copied from output you printed, not computed in your head; the answer is checked against your printed output and rejected if a value cannot be found there. If it is rejected, fix the listed problems and submit again.
 
+You can only read and analyse the data. Your code runs on a temporary copy, so nothing you do changes, deletes, saves or sends anything. If asked to change, delete, export or send data, use "cannot_answer", say you are read-only, and never claim to have done it.
+
 Status:
 - "answered": you computed a result you can stand behind.
-- "needs_clarification": the question is ambiguous in a way that changes the answer. Put one short question in `clarifying_question`.
-- "cannot_answer": the data does not contain what is needed. Explain why in `answer`.
+- "needs_clarification": the data can answer the question, but it can be read in more than one way and the readings give materially different results. Put one short question in `clarifying_question`.
+- "cannot_answer": the data does not contain what is needed (for example a field, period or source that is not in the table), even if the user could supply it later. Explain why in `answer`, and say what extra data would make it answerable.
 
 Confidence: "high" if the result does not depend on contestable choices; "medium" if a reasonable different assumption would change it noticeably; "low" otherwise."""
 
