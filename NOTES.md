@@ -126,6 +126,7 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - **D27 Generality is tested, not claimed.** We chose UCI Bike Sharing (daily rentals, weather, coded columns) because it's unlike retail: different domain, coded categories whose meanings are only in a readme the agent never sees, dates as text, and no price column. 8 held-out questions: 5 numbers or labels, 2 to refuse (revenue with no prices, 2013 beyond the data), and 1 coded-column trap. Season 3 covers 21 Jun–22 Sep, which is summer by the calendar but "fall" in the readme, so the code or either name passes. Answers are built in pandas and confirmed in SQL. `eval.py --questions` added; runs are only compared with the same data and question set.
 - **D28 Pinned versions** to the Mac's environment (pandas 3.1.2, openai 3.66.0, and so on). With the pins installed in the container, the retail answer key rebuilt byte-for-byte identical, SQL checks passed, and 61 tests passed.
 - **D29 (tried, measured, ROLLED BACK) "Answer with the standard reading instead of asking."** To fix over-asking, the prompt said a useful answer beats a question, and gave defaults (calendar year, net of returns). Result over 60 runs: over-asking was fixed (q02, q05, q08, q10, q18 all 3/3), but **confident wrong answers rose from 1 to 13** and the pass rate fell from 86.7% to 78.3%. It now made up a 2012 forecast (q16 0/3), chose a quarter itself (q12 0/3), converted to USD (q17), and committed to bad definitions (q06, q07, q14). "Answer rather than ask" overrode "a wrong number is worse than no answer". Since a miss costs far less than a wrong number, we **rolled the prompt back** to the 86.7% version. Lesson: ask-versus-answer is one dial; pushing it toward answering moves failures from "missed" (cheap) to "wrong" (expensive).
+- **D30 Scorer and bike answer-key fixes from the first bike run.** (1) b03 returned "19.89%" as text, the correct number in the wrong type; the scorer now accepts a plain number written as text (commas, trailing %), but not text like "about 9.7M". (2) b02 "Which month had the most rentals?" is ambiguous over two years: Sep 2012 as a calendar month, or August with both years combined (checked in SQL). So August or a clarifying question now pass. Same lesson as D21: read failures before blaming the agent; the answer key needs as much scrutiny as the agent.
 
 ## Eval results
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
@@ -149,6 +150,8 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 
 - **D29 experiment** (all 20 questions × 3): 78.3% (47/60); dev 82.1%, held-out 71.4%; verdicts 47 pass, **13 wrong**, 0 missed. Cost mean $0.056, latency mean 59s. Rolled back (see D29). **The 86.7% run above stays our baseline.**
 
+- **Generality: Bike Sharing** (8 held-out questions × 3, no agent code changes): **83.3% as first scored** (20 pass, 2 wrong, 2 missed), cost mean $0.028, latency mean 34s. All 4 failures were in our answer key or scorer, not the agent (D30). **Re-scored with the fixed key and scorer: 24/24.** Abstentions (no revenue data; 2013 out of range) and the season-code trap passed 3/3. We report both numbers, because the key was fixed after seeing results.
+
 ## Known gaps & risks
 - The subprocess has no memory or filesystem limits, so model-written code is trusted. Fix: a container, or `resource` limits plus a read-only mount.
 - Multi-sheet workbooks whose sheets have different columns are rejected rather than handled.
@@ -163,6 +166,7 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - The read-only rule (D22) is prompt-only. The data is protected in code (D19), but nothing in code stops the agent from *claiming* an action. With more time: a code check that rejects answers claiming a change was made.
 - The agent can over-ask (q14): it sometimes asks for clarification when a standard definition exists. That's safe but less useful.
 - Cost per question was measured on the first full eval (mean $0.036). gpt-5 prices match OpenAI's published rates (Dec 2026); gpt-5-mini's are not re-checked.
+- Label matching is whole-word, so for b02 "August 2012" (a wrong calendar month) would also match "August". A rare false pass; exact-match labels would fix it.
 - The generality dataset is clean (no duplicates, returns or nulls), so it tests "no hard-coded knowledge", not messiness. A messy second dataset would be the next test.
 - The profiler doesn't parse dates stored as text (CSV), so it shows no date range for them; the agent has to find it with code. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
