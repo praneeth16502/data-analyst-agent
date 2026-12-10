@@ -47,6 +47,55 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 | Recognise unanswerable questions | ✅ design, ⏳ proof | stage 4 eval cases |
 | Explain every line | ongoing | decision log below |
 
+## System design (high level, plain words)
+
+**The big idea.** A junior analyst (the AI) with a strict manager (our code). The analyst is fast but can make things up or miss data traps. The manager checks every number before the answer goes out. *The model proposes; code verifies.*
+
+```
+question ─► ask.py ─► LOOP (loop.py): prompt + data profile + question
+                        │
+                        ├─► model ──run_python──► subprocess (temp dir, 60s) ─► read-only Parquet
+                        │      ◄──── output / error ────┘
+                        │
+                        └─► submit_answer ─► REVIEW (code only): schema → provenance → reproduction
+                                               reject + feedback (≤3 tries, then needs_review) / accept
+                        guards: 15 steps · $0.50 · API errors          ─► AgentAnswer + trace
+EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQLite)
+      eval.py ─► agent N× in parallel ─► score.py (code only) ─► report + results/*.json
+```
+
+**What happens to one question**
+1. **Prepare data:** load the file once, save a read-only fast copy, and write a generic "fact sheet" (columns, missing values, negatives, duplicates, per-sheet date ranges).
+2. **Brief the AI:** rules + fact sheet + question.
+3. **The AI works:** it writes small Python snippets; our tool runs each in a fresh process with a 60s limit and shows the output or error; it repeats until done.
+4. **The AI submits** a fixed form: answer, key numbers, assumptions, confidence.
+5. **Code checks it:** is the form valid? Did every number come from its own printed output (if not, it's sent back with the reason)? Was the result seen in at least 2 runs (if not, confidence is capped at medium)? After 3 failed tries → `needs_review`, not trusted.
+6. **Return the answer and save a trace:** every step's code, output, tokens, cost and time.
+
+**Allowed to say "I don't know".** No cost data → `cannot_answer` (profit margin). Unclear wording → `needs_clarification` ("last quarter"). A wrong number is worse than no answer.
+
+**Safety limits.** 15 steps max; $0.50 max per question (actual about $0.05–0.07); a clean stop on API failure, and the trace is still saved.
+
+**How we know it works (the eval).** An exam with an answer key we built and double-checked in SQL. 20 questions (normal, trick, unanswerable); 3 runs because outputs vary; scored by code, not by an AI; 7 questions held out so we don't "study for the test".
+
+| Component | File | Job |
+|---|---|---|
+| Data | `agent/data.py` | Generic loader: stacks same-column sheets, tags each row with `_source_sheet`, read-only Parquet cache. |
+| Profile | `agent/tools.py` | Generic fact sheet sent to the model; no hard-coded dataset knowledge. |
+| Code tool | `agent/tools.py` | `run_python`: subprocess, temp dir, timeout, truncated output. |
+| Contract | `agent/schemas.py` | `AgentAnswer`; `needs_review` and `code_checks` are set by code only. |
+| Loop | `agent/loop.py` | Thin loop over the OpenAI SDK, two tools, caps, traces. |
+| Verifier | `agent/checks.py` | Provenance and reproduction checks. |
+| Eval | `evals/`, `eval.py` | References, SQL verification, code-only scoring, report. |
+
+**Why built this way.** No framework (about 100 lines I can explain; frameworks are banned). Code checks the numbers (our first real answer was wrong with high confidence). Generic loading (a new dataset must work without code changes). Traces (find exactly where it went wrong).
+
+**Honest weak spots.** Wrong-but-printed analysis passes provenance (only the eval catches it); reproduction is the same method twice, not independent; the code tool isn't a security sandbox; the held-out set is small (7).
+
+**At 10–100× scale.** DuckDB/SQL on Parquet instead of pandas; a per-container sandbox with no network; a job queue and worker pool with per-user budgets; traces to a store with a dashboard (pass rate, cost, flag rate).
+
+**One-sentence version.** "The AI does the analysis by writing and running code, but our code checks every number before it's accepted. If something can't be checked or answered, the system says so instead of guessing, and an exam we built and verified in SQL measures how often it's right."
+
 ## Decisions
 - **D1 Answer contract (Pydantic).** A three-way `status` (answered / needs_clarification / cannot_answer), a machine-checkable `result`, `key_numbers`, `assumptions`, and `confidence` as high/medium/low. A validator enforces that status matches the fields. Reason: abstaining is a valid result, and the eval needs fields it can parse, not prose.
 - **D2 Code runs in a fresh subprocess per call.** It has a timeout, only printed output is returned, output over 6k characters is truncated (head and tail kept), and the traceback tail is returned on error. Reason: no hidden state between calls, every traced snippet can be re-run, and a hang can't stall the agent. Gap: a subprocess is not a security sandbox.
