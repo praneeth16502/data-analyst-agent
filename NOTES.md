@@ -171,5 +171,50 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - The profiler doesn't parse dates stored as text (CSV), so it shows no date range for them; the agent has to find it with code. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
 
-## Next steps with more time
-_TBD._
+## Next steps with more time (the "two more weeks" answer)
+Ordered by what most improves trust in the numbers on unseen questions.
+
+**Week 1: measure better, then fix what the measurements show**
+1. **A bigger, independent eval:** about 100 questions written by someone other than me, from real ops-team questions, plus 2–3 messier datasets. Today one question moves held-out by 14 points, and the eval can't see gains under about 10 points. With 100 questions × 3 runs, it could.
+2. **Failure dashboard from traces:** group failures by cause automatically (wrong definition, over-asking, invented answer, tool error) and track cost and latency percentiles. Then every change shows what it traded, as D29 did by hand.
+3. **Targeted fixes, one at a time, each measured:** for example, telling the agent that loader columns aren't fiscal periods (fixes q02/q05 over-asking), and a code check that rejects answers claiming an action (delete, export) was done.
+
+**Week 2: make it safe and fast enough to deploy**
+4. **A real sandbox:** run code in a container with no network, CPU and memory limits, and a read-only data mount. Today it's a separate process with a hidden, read-only data path and no secrets: a guard against accidents, not against attacks.
+5. **Speed and cost:** about 60–70s per question now. Swap pandas for DuckDB on large data, cache the profile, route easy questions to a cheaper model (gpt-5-mini) and measure the accuracy cost, and resume the conversation after a clarification instead of re-running.
+6. **A semantic layer agreed with the business:** written definitions ("net revenue = …, cancellations = …") passed as context. Most of our ambiguity (q06, q08, q18) is a definitions problem, not a model problem. Agreed definitions turn "ask" into "answer" safely, which a prompt tweak couldn't (D29).
+7. **Human-review loop:** `needs_review` answers go to a queue; corrected answers become new eval questions.
+
+**What I would not do:** add an agent framework, a vector database or a model as judge. None of our failures came from missing those, and each adds things that can break and are harder to explain.
+
+## Wrap-up (3 minutes, to say out loud)
+**1. What it is (20s).** An agent that answers plain-English questions about a data table. It writes and runs pandas through our own tool, and returns an answer with key numbers, assumptions and confidence, or asks, or says it can't. No framework: about 300 lines of loop, tools and checks over the OpenAI API.
+
+**2. The core idea: the model proposes, code verifies (40s).**
+- Every number must be copied from output the code actually printed; made-up numbers are rejected with the reason.
+- Impossible values are rejected; suspicious ones, like a rate over 100%, are sent back to investigate.
+- A result computed only once caps confidence at medium.
+- After 3 attempts, it's flagged for a human, never guessed.
+- The model can't set its own review flags.
+- Code runs in a fresh process on a read-only copy, with no access to the API key.
+
+**3. How I know it works (50s).**
+- 20 questions: the 8 given, plus questions it must refuse or ask about, plus edge cases. Split into dev and held-out, and never tuned on held-out.
+- Answer keys computed by my own code, checked again in SQL, accepting every defensible reading.
+- Scored by code, over 3 runs, because single runs swing 5–10 points.
+- Result: **86.7% over 60 runs, with 1 confident wrong answer**.
+- On a second, unrelated dataset with zero code changes: 83% as first scored, all failures in my answer key; 24/24 after fixing it.
+- Cost about $0.05 per question, against a $0.50 limit.
+
+**4. What the evals taught me (40s).**
+- The first live answer was confidently wrong. The cause was my loader hiding duplicate sheets, not the model.
+- Q7 "failed" because my answer key picked an impossible 102% rate; the agent was right.
+- When I told it to ask less, misses fell from 7 to 0 but wrong answers rose from 1 to 13. A miss costs a follow-up question and a wrong number costs a bad decision, so I rolled it back.
+
+**5. Honest limits (20s).**
+- Code can't catch wrong logic that's printed faithfully; only the eval does.
+- I wrote my own questions, so I predict **75–85%** on yours, with failures mostly over-asking rather than wrong numbers.
+- The sandbox is a guard against accidents, not a real container.
+
+**6. Two more weeks (10s).** A 100-question independent eval, a real sandbox, agreed business definitions, and DuckDB for speed. Details above.
+
