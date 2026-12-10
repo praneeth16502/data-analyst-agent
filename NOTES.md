@@ -17,12 +17,34 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 - 22.8% of rows have no Customer ID. Dec 2011 only runs to the 9th (a partial month).
 
 ## Plan
-1. Contracts and code tool ✅
-2. Thinnest end-to-end slice: an API loop with run_python and submit_answer, plus traces ✅ (moved to OpenAI; plumbing tested with real OpenAI response types; live run pending on the Mac)
-3. Code checks the answer: schema, every number traced to a tool output, budgets, capped retry, then needs_review ✅ (12 offline tests; a mutation check shows they catch a disabled provenance check)
-4. Eval suite: about 12 questions with independently computed references; one command, several runs
-5. Self-checks and robustness: profile first, cross-check, backoff on transient errors
-6. Generality check on a second dataset; buffer for new requirements
+1. **Contracts and code tool** ✅: answer schema, `run_python` (fresh subprocess, timeout), generic loader and profiler.
+2. **Thinnest end-to-end slice** ✅: our own loop over the OpenAI API with `run_python` and `submit_answer`, plus a JSON trace per run. Live: Q1 correct after fix D10.
+3. **Code checks the answer** ✅ (12 offline tests; live check on the Mac still to do): provenance, capped retry, then `needs_review`; confidence capped by code.
+4. **Eval suite** (next): about 14 questions (the 8 given, plus unanswerable, ambiguous and extra ones). References computed by our own scripts and checked two ways. Explicit scoring rules. One command, N runs per question. Reports pass rate by category, cost, latency, `needs_review` rate, and the change since the last run. Dev/held-out split.
+5. **Self-checks and robustness**: plausibility checks in code (NaN/inf, empty results, shares outside 0–100%, non-integer counts); the prompt asks for a genuine cross-check by a second method. Kept only if the eval score improves.
+6. **Generality and demo readiness**: run on a second, different dataset with no code changes; `--context` to answer a clarifying question in the live demo; pinned versions; README with run commands; check prices.
+7. **After lunch**: new requirements, triaged by their effect on correctness and the held-out score; each change re-measured with the eval.
+8. **Wrap-up**: a 3-minute walkthrough built from this file.
+
+## Requirements coverage (assignment → where it is met)
+| Requirement | Status | Where |
+|---|---|---|
+| Plain-English question in → answer, key numbers, assumptions, confidence | ✅ | `schemas.AgentAnswer`, `submit_answer` |
+| Run code against the data with our own code-execution tool | ✅ | `tools.run_python` |
+| Recover when code fails | ✅ | errors returned to the model as tool output |
+| Check its own results before answering | ✅ partly | provenance and reproduction (stage 3); plausibility and cross-check (stage 5) |
+| Recover when a result looks wrong | ⏳ stage 5 | plausibility checks in code |
+| Ask a clarifying question / say it can't answer | ✅ design, ⏳ proof | statuses exist; eval cases in stage 4 |
+| No hard-coded dataset knowledge; works on a new dataset unchanged | ✅ design, ⏳ proof | generic loader/profiler/prompt; second-dataset test in stage 6 |
+| ≥10 eval questions with references we derived and verified | ⏳ stage 4 | |
+| One command, a score, tells better vs worse | ⏳ stage 4 | |
+| Scoring rules for numbers vs explanations, defended | ⏳ stage 4 | |
+| Eval predicts the held-out score | ⏳ stage 4 | varied question types, N runs, held-out split |
+| Trace per run: steps, code, tool outputs, tokens, cost | ✅ | `traces/*.json` |
+| No agent frameworks; provider API directly | ✅ | `loop.py`, OpenAI SDK only |
+| Cost under $0.50 per question | ✅ cap, ⚠️ prices unverified | `MAX_COST_USD`; measured $0.045–0.065 |
+| Recognise unanswerable questions | ✅ design, ⏳ proof | stage 4 eval cases |
+| Explain every line | ongoing | decision log below |
 
 ## Decisions
 - **D1 Answer contract (Pydantic).** A three-way `status` (answered / needs_clarification / cannot_answer), a machine-checkable `result`, `key_numbers`, `assumptions`, and `confidence` as high/medium/low. A validator enforces that status matches the fields. Reason: abstaining is a valid result, and the eval needs fields it can parse, not prose.
