@@ -96,6 +96,30 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 
 **One-sentence version.** "The AI does the analysis by writing and running code, but our code checks every number before it's accepted. If something can't be checked or answered, the system says so instead of guessing, and an exam we built and verified in SQL measures how often it's right."
 
+## How code checks and validates the agent's answer
+Every `submit_answer` call goes through `review_submission` (`agent/loop.py`). It runs these checks in order, in plain Python, with no model involved.
+
+**The evidence.** The loop keeps everything the agent's code printed (`outputs`). The question text and the data profile also count as sources. Every check compares the answer against this, not against what the model says it did.
+
+1. **Shape** (Pydantic, `agent/schemas.py`). The status must be one of the three. "answered" needs a result and at least one key number; "needs_clarification" needs a question. The code-only fields `needs_review` and `code_checks` are deleted before validating, so the model can't set them. Fails → rejected with the exact error.
+2. **Provenance: "did your code really print this?"** (`check_provenance`, `agent/checks.py`). Every number in `result` and `key_numbers` must be a **rounded copy** of a printed number, rounded to the decimals the agent wrote. ×100 or ÷100 is allowed for percentages, and so is a sign flip. Printed 9696548.4032 → reported 9696548.40 ✅; reported 9700000 ❌ (a guess). Every name in the result must appear in printed text. Fails → rejected with the reason, e.g. "key_number 'net revenue' = 9700000 does not appear in any printed output".
+3. **Plausibility: "does it make sense?"** (`check_plausibility`, `agent/checks.py`).
+   - **Hard** (always wrong): NaN, infinity, an empty result, or "nan" → rejected.
+   - **Soft** (suspicious): a rate or share outside 0–100% (growth and run-rate excluded), or a count that isn't whole → sent back once with "look at the rows driving it". If the agent resubmits the same value, it's accepted with confidence capped at medium and the warning recorded. If the warning is first raised on the last attempt → `needs_review`.
+4. **Reproduction: "was it computed more than once?"** (`reproduction_count`, `agent/checks.py`). Counts the separate code runs that printed the headline result. Each run is a fresh process, so a second appearance means it was computed again. Fewer than 2 → confidence capped at medium.
+5. **Capped retry** (`run_agent`). Up to 3 submissions, with the problems fed back each time. If it's still failing on the 3rd, it's accepted but marked `needs_review` with "FAILED …" notes: sent to a human, never silently trusted.
+
+**What the user sees.** The answer carries a `code_checks` list written by code, not the model, e.g. "provenance: every reported value appears in printed output", "confidence capped from high to medium (result not reproduced)".
+
+**How we know the checks work.**
+- Offline tests with a fake model that submits made-up numbers, impossible rates, and tries to set its own review flags.
+- Mutation tests: each check switched off makes its tests fail.
+- A replay of 25 real answers: the plausibility check caught the wrong Q7 and flagged none of the 18 correct answers.
+
+**The limit.** These checks prove a number was really computed and is sensible. They can't prove the logic was right: a wrong filter whose result is printed and faithfully copied passes. That's the eval's job, against answer keys computed independently in pandas and checked in SQL.
+
+> One line: "Code checks four things: the shape of the answer, that every number was actually printed by its code, that values are plausible, and that the result was computed more than once. Failures go back with the reason, up to 3 tries, then to a human. Whether the logic was right is the eval's job."
+
 ## Decisions
 - **D1 Answer contract (Pydantic).** A three-way `status` (answered / needs_clarification / cannot_answer), a machine-checkable `result`, `key_numbers`, `assumptions`, and `confidence` as high/medium/low. A validator enforces that status matches the fields. Reason: abstaining is a valid result, and the eval needs fields it can parse, not prose.
 - **D2 Code runs in a fresh subprocess per call.** It has a timeout, only printed output is returned, output over 6k characters is truncated (head and tail kept), and the traceback tail is returned on error. Reason: no hidden state between calls, every traced snippet can be re-run, and a hang can't stall the agent. Gap: a subprocess is not a security sandbox.
@@ -129,6 +153,27 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - **D30 Scorer and bike answer-key fixes from the first bike run.** (1) b03 returned "19.89%" as text, the correct number in the wrong type; the scorer now accepts a plain number written as text (commas, trailing %), but not text like "about 9.7M". (2) b02 "Which month had the most rentals?" is ambiguous over two years: Sep 2012 as a calendar month, or August with both years combined (checked in SQL). So August or a clarifying question now pass. Same lesson as D21: read failures before blaming the agent; the answer key needs as much scrutiny as the agent.
 
 ## Eval results
+### Final results (what to quote)
+| | Retail: Online Retail II | Generality: Bike Sharing |
+|---|---|---|
+| Questions × runs | 20 × 3 = 60 (13 dev, 7 held-out) | 8 × 3 = 24 (all held-out, never tuned) |
+| Agent code changes | – | **none** |
+| Pass rate | **86.7%** (dev 84.6%, held-out 90.5%) | **83.3%** as first scored; 24/24 after fixing our answer key and scorer (D30) |
+| Confident **wrong** answers | **1 of 60** (q12, chose a quarter itself) | **0** real (2 scored wrong were our key or scorer) |
+| Missed (asked or refused when it should answer) | 7 of 60, 6 with the right number already in the answer text | 2 of 24 (b02, a genuinely ambiguous question) |
+| Questions passing every run | 14/20 | 6/8 (8/8 after fixes) |
+| Cost per question | mean $0.055, max $0.16 | mean $0.028, max $0.057 |
+| Latency per question | mean 73s, max 200s | mean 34s, max 65s |
+
+**How to read it.**
+- **Wrong answers are rare (1 in 84 runs across both datasets).** That's the requirement that matters most: "a wrong number is worse than no answer".
+- **Most failures are over-asking**, the cheap kind: the agent asks instead of committing, usually with the right number already computed.
+- **Every refusal question passed** on the final retail version: profit margin, 2012, forecast, USD, website visits, delete data. On bike: revenue with no prices, and 2013.
+- **Margin of error.** 60 runs give roughly ±9 points; the 7-question held-out set moves 14 points per question. Single runs of the same code swung 70% ↔ 75%.
+- **Prediction for the interviewers' hidden questions: about 75–85% pass, confident wrong answers about 1–3%, failures mostly over-asking.** Lower than our own scores because we wrote our questions after studying the data.
+- **Honest caveats.** The bike 24/24 is after fixing our answer key once we'd seen the results, so we quote both numbers. The D29 experiment (78.3%, 13 wrong) was rolled back, and the 86.7% version is the final one.
+
+### History (how we got here)
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
 - After D10: Q1 gave 9,696,548.40 ✅ (matches the "drop all exact duplicates" reference), medium confidence, 2 steps, 44s, $0.045. One run, so not yet evidence of reliability.
 - **First full eval** (`python eval.py --runs 1`, gpt-5 medium, 20 questions): **15/20 pass (75%)**; dev 76.9%, held-out 71.4%. Verdicts: 15 pass, 2 wrong, 3 missed. Cost mean $0.036 (max $0.14), latency mean 41s (max 170s), wall time 185s, total $0.71.
