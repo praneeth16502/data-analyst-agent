@@ -2,6 +2,7 @@
 import json
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -54,7 +55,8 @@ def _tool_output(result) -> str:
 def _save_trace(trace: dict) -> Path:
     TRACE_DIR.mkdir(exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", trace["question"].lower())[:40].strip("-")
-    path = TRACE_DIR / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{slug}.json"
+    # A short random suffix keeps parallel runs of the same question from overwriting each other.
+    path = TRACE_DIR / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}_{slug}_{uuid.uuid4().hex[:6]}.json"
     path.write_text(json.dumps(trace, indent=2, default=str))
     return path
 

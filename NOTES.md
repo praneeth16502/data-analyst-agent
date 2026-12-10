@@ -20,7 +20,7 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 1. **Contracts and code tool** ✅: answer schema, `run_python` (fresh subprocess, timeout), generic loader and profiler.
 2. **Thinnest end-to-end slice** ✅: our own loop over the OpenAI API with `run_python` and `submit_answer`, plus a JSON trace per run. Live: Q1 correct after fix D10.
 3. **Code checks the answer** ✅ (12 offline tests; live check on the Mac still to do): provenance, capped retry, then `needs_review`; confidence capped by code.
-4. **Eval suite** (next): about 14 questions (the 8 given, plus unanswerable, ambiguous and extra ones). References computed by our own scripts and checked two ways. Explicit scoring rules. One command, N runs per question. Reports pass rate by category, cost, latency, `needs_review` rate, and the change since the last run. Dev/held-out split.
+4. **Eval suite** ✅ built (43 offline tests, smoke-tested end to end; first real run on the Mac to do): 20 questions (8 given, 4 unanswerable/ambiguous, 2 extra, 6 edge cases), references from pandas confirmed by SQL, code-only scoring, `python eval.py --runs 3`.
 5. **Self-checks and robustness**: plausibility checks in code (NaN/inf, empty results, shares outside 0–100%, non-integer counts); the prompt asks for a genuine cross-check by a second method. Kept only if the eval score improves.
 6. **Generality and demo readiness**: run on a second, different dataset with no code changes; `--context` to answer a clarifying question in the live demo; pinned versions; README with run commands; check prices.
 7. **After lunch**: new requirements, triaged by their effect on correctness and the held-out score; each change re-measured with the eval.
@@ -34,12 +34,13 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 | Recover when code fails | ✅ | errors returned to the model as tool output |
 | Check its own results before answering | ✅ partly | provenance and reproduction (stage 3); plausibility and cross-check (stage 5) |
 | Recover when a result looks wrong | ⏳ stage 5 | plausibility checks in code |
+| Agent must not change the data | ✅ | read-only cache, temp working folder, hidden path (D19); eval checks the file is unchanged |
 | Ask a clarifying question / say it can't answer | ✅ design, ⏳ proof | statuses exist; eval cases in stage 4 |
 | No hard-coded dataset knowledge; works on a new dataset unchanged | ✅ design, ⏳ proof | generic loader/profiler/prompt; second-dataset test in stage 6 |
-| ≥10 eval questions with references we derived and verified | ⏳ stage 4 | |
-| One command, a score, tells better vs worse | ⏳ stage 4 | |
-| Scoring rules for numbers vs explanations, defended | ⏳ stage 4 | |
-| Eval predicts the held-out score | ⏳ stage 4 | varied question types, N runs, held-out split |
+| ≥10 eval questions with references we derived and verified | ✅ 20 | `evals/build_references.py` (pandas) + `evals/verify_references.py` (SQL) |
+| One command, a score, tells better vs worse | ✅ | `python eval.py --runs 3` saves results and compares with the previous run |
+| Scoring rules for numbers vs explanations, defended | ✅ | `evals/score.py`, D17 |
+| Eval predicts the held-out score | ✅ design, ⚠️ small | 7 held-out questions, edge cases, N runs; see gaps |
 | Trace per run: steps, code, tool outputs, tokens, cost | ✅ | `traces/*.json` |
 | No agent frameworks; provider API directly | ✅ | `loop.py`, OpenAI SDK only |
 | Cost under $0.50 per question | ✅ cap, ⚠️ prices unverified | `MAX_COST_USD`; measured $0.045–0.065 |
@@ -60,6 +61,11 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 - **D12 Capped retry, then human review**: up to 3 submissions. Problems found go back to the model as a list. On the 3rd failure a well-formed answer is returned flagged `needs_review` (stop_reason `needs_review`); a malformed one returns no answer. We never loop forever, and we never silently trust an answer that failed a check.
 - **D13 Confidence is capped by code**: if the headline result appears in fewer than 2 separate code runs (each run is a fresh process, so it was computed again), "high" becomes "medium", and the reason is written to `code_checks`. Reason: the first run said "high" while 4.5% off.
 - **D14 Tests without API calls**: unit tests for the checks, plus loop scenarios with a scripted fake model that returns OpenAI's real response types, on a small CSV. A mutation check (switch off provenance and see tests fail) confirms they protect the rule.
+- **D15 20 eval questions**: the 8 given; unanswerable (profit margin, web visits, 2012, forecast, USD); ambiguous ("last quarter"); extra counts and AOV; edge cases like the live unseen questions (partial month, product with two codes and a junk row, a country not in the data, a request to delete data). Split 13 dev / 7 held-out: we tune on dev only, and held-out is our estimate for their questions.
+- **D16 References from an explicit grid of defensible readings** (dedup all/overlap × all/positive/product lines, plus question-specific choices) built in pandas, and the main reading confirmed independently in SQL (SQLite). Known mistakes are recorded with their cause (overlap counted twice, cancellations counted as orders, fee code "D" as a product, a 4,000-unit stock adjustment counted as sales), so failures are grouped by cause.
+- **D17 Scoring in code, no LLM judge.** Numbers: must equal a reference rounded to the decimals the agent wrote, with 0.01% float slack (a flat 0.1% would accept the guess 9,700,000). Ranked lists: same items, same order. Labels: whole-word match. Abstentions: by status. Explanations matter only where they carry the answer ("caveat" type: a partial-month comparison passes only if it states the limitation). Verdicts: pass / missed / flagged / error / wrong, with wrong (a confident wrong answer) reported separately as the worst.
+- **D18 One command**: `python eval.py --runs 3 [--split dev|holdout] [--ids ...]`, 6 runs in parallel. Reports pass rate (all/dev/held-out), questions passing every run, verdicts, rate by type, cost and latency. Saves `evals/results/*.json` and prints the change since the last comparable run.
+- **D19 The agent can't change the data**: the cached data file is read-only, the agent's code runs in an empty temporary folder, and it never sees the data file's path. A test showed that read-only alone is not enough when running as root. The eval reports if the data file changed.
 - **D8 A generic system prompt**: it lists data-quality checks any analyst would make, with nothing about this dataset. Explicit cross-check rules are deliberately left for stage 5, so we can measure what they add.
 
 ## Eval results
@@ -73,6 +79,9 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 - Small or common numbers (e.g. 1, 12) can match by coincidence; the check is strongest for large, specific values.
 - "Reproduced" means computed in two runs, not by two independent methods; stage 5 asks the model for a genuine cross-check.
 - Numbers from the profile count as sources, so a profile figure can be reported without the agent recomputing it.
+- Eval: we wrote the questions after studying the data, so our score is likely optimistic against unseen questions. The held-out set is small (7 questions): one question flipping moves its score by ~14 points.
+- Eval: a defensible reading missing from our grid gets scored "wrong". The caveat check is keyword-based and can miss a limitation stated in other words.
+- Data protection is a guard against accidents, not a sandbox: code running as the same user could still find and change files.
 - Cost per question is an estimate until the first live run. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
 

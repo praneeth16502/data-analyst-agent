@@ -3,6 +3,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 50)
 pd.set_option("display.max_rows", 60)
 df = pd.read_parquet(sys.argv[1])
+del sys.argv[1:]  # the agent's code does not get the data file's location
 code = sys.stdin.read()
 exec(compile(code, "<agent_code>", "exec"), {"df": df, "pd": pd, "np": np, "__name__": "__main__"})
 """
@@ -40,10 +42,13 @@ def run_python(code: str, data_path: str | Path, timeout_s: int = DEFAULT_TIMEOU
     parquet = prepare(data_path)
     start = time.monotonic()
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _HARNESS, str(parquet)],
-            input=code, capture_output=True, text=True, timeout=timeout_s,
-        )
+        # Run in an empty temporary folder: relative paths like "data/..." lead nowhere, and any file the
+        # code writes is thrown away. Together with the read-only data file, this protects the data from accidents.
+        with tempfile.TemporaryDirectory() as workdir:
+            proc = subprocess.run(
+                [sys.executable, "-c", _HARNESS, str(parquet.resolve())],
+                input=code, capture_output=True, text=True, timeout=timeout_s, cwd=workdir,
+            )
     except subprocess.TimeoutExpired:
         return ToolResult(ok=False, stdout="", stderr=f"Timed out after {timeout_s}s. Simplify or vectorise the code.",
                           duration_s=round(time.monotonic() - start, 2), timed_out=True)

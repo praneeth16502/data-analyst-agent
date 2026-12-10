@@ -1,4 +1,5 @@
 """Load any tabular file into one DataFrame, cached as Parquet. No dataset-specific logic."""
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -40,7 +41,11 @@ def prepare(path: str | Path) -> Path:
         return path
     cache = path.with_suffix(".parquet")
     if not cache.exists() or cache.stat().st_mtime < path.stat().st_mtime:
+        cache.unlink(missing_ok=True)
         _normalise(_read_source(path)).to_parquet(cache, index=False)
+        # Read-only: the agent's code reads this file, and an analyst agent must never change the data.
+        # A guard against accidents, not a security boundary (code running as the same user can undo it).
+        os.chmod(cache, 0o444)
     return cache
 
 
