@@ -43,14 +43,18 @@ for qid, (pandas_value, sql_value) in refs.items():
     print(f"OK   {qid}: pandas={pandas_value} SQL={sql_value}")
 
 month_name = pd.Timestamp(top_month + "-01")
+top_month_of_year = pd.Timestamp(2000, int(d.groupby("mnth")["cnt"].sum().idxmax()), 1)
+assert top_month_of_year.month == sql("SELECT mnth FROM t GROUP BY mnth ORDER BY SUM(cnt) DESC LIMIT 1")
 qs = [
     dict(id="b01", split="holdout", type="number", expected_status=["answered"],
          question="How many bikes were rented in total in 2012?", accept=[float(refs["b01"][0])],
          known_wrong={str(float(d["cnt"].sum())): "summed both years",
                       str(float(y2011["cnt"].sum())): "used 2011 (yr=0) instead of 2012"}),
-    dict(id="b02", split="holdout", type="label", expected_status=["answered"],
+    # "Which month" is ambiguous over two years: a calendar month (Sep 2012) or a month of the year with both
+    # years combined (August). Either answer, or asking, is defensible. Found from the first bike eval run.
+    dict(id="b02", split="holdout", type="label", expected_status=["answered", "needs_clarification"],
          question="Which month had the most rentals?",
-         accept=[top_month, f"{month_name:%B %Y}", f"{month_name:%b %Y}"]),
+         accept=[top_month, f"{month_name:%B %Y}", f"{month_name:%b %Y}", f"{top_month_of_year:%B}"]),
     dict(id="b03", split="holdout", type="percent", expected_status=["answered"],
          question="What share of 2011 rentals came from casual (non-registered) users?", accept=[refs["b03"][0]],
          known_wrong={str(round(100 - refs["b03"][0], 2)): "share of registered users"}),

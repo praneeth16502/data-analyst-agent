@@ -20,13 +20,15 @@
     "split": "holdout",
     "type": "label",
     "expected_status": [
-      "answered"
+      "answered",
+      "needs_clarification"
     ],
     "question": "Which month had the most rentals?",
     "accept": [
       "2012-09",
       "September 2012",
-      "Sep 2012"
+      "Sep 2012",
+      "August"
     ]
   },
   {

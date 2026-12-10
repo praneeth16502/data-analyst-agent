@@ -45,6 +45,10 @@ def _known_wrong(q: dict, result) -> str | None:
     return None
 
 
+# Only a bare number, optionally with thousands commas and a trailing %. Text like "about 9.7M" stays wrong.
+_PLAIN_NUMBER = re.compile(r"^\s*-?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?\s*%?\s*$")
+
+
 def score(q: dict, answer: dict | None, trace: dict) -> tuple[str, str]:
     """Return (verdict, reason)."""
     stop = trace.get("stop_reason") or ""
@@ -67,6 +71,8 @@ def score(q: dict, answer: dict | None, trace: dict) -> tuple[str, str]:
 
     result, kind = answer.get("result"), q["type"]
     if kind in ("number", "percent"):
+        if isinstance(result, str) and _PLAIN_NUMBER.match(result):  # "19.89%" or "2,049,576": same number, as text
+            result = float(result.strip().rstrip("%").replace(",", ""))
         if not isinstance(result, (int, float)):
             return "wrong", f"result is not a number: {result!r}"
         scales = (1.0, 0.01, 100.0) if kind == "percent" else (1.0,)

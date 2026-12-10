@@ -28,6 +28,9 @@ def ans(status="answered", result=None, key_numbers=(), assumptions=(), text="",
     ("q04", ans(result="2011-11"), "pass", "label"),
     ("q04", ans(result="November 2010"), "wrong", "matches none"),
     ("q05", ans(result=0.6645), "pass", "matches"),                           # fraction for a percent
+    ("q05", ans(result="66.45%"), "pass", "matches"),                         # same number, as text (seen in a real run)
+    ("q01", ans(result="9,696,548.40"), "pass", "matches"),
+    ("q01", ans(result="about 9.7M"), "wrong", "not a number"),               # text that isn't a plain number stays wrong
     ("q05", ans(result=71.11), "wrong", "cancellations as orders"),
     ("q06", ans("needs_clarification"), "pass", "correctly"),
     ("q06", ans(result=412.78, key_numbers=[412.78, 1052.34, 2419.38]), "pass", "valid reading"),
