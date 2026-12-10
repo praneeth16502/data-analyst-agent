@@ -115,17 +115,22 @@ def review_submission(args: dict, sources: list[str], outputs: list[str], last_a
 
 
 def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort: str = "medium",
-              client: openai.OpenAI | None = None) -> tuple[AgentAnswer | None, dict]:
-    """Answer one question. Returns (answer or None, trace). The trace is always saved."""
+              client: openai.OpenAI | None = None, context: str | None = None) -> tuple[AgentAnswer | None, dict]:
+    """Answer one question. Returns (answer or None, trace). The trace is always saved.
+
+    `context` is the user's answer to an earlier clarifying question (e.g. "use calendar Q4 2011").
+    It is shown with the question, and numbers in it count as sources, like numbers in the question.
+    """
     profile = profile_text(data_path)
+    asked = f"{question}\n\nContext from the user (answers to earlier clarifying questions): {context}" if context else question
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Data profile:\n{profile}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Data profile:\n{profile}\n\nQuestion: {asked}"},
     ]
     outputs: list[str] = []  # printed output of every code run, in order
     submissions, gave_up = 0, False
     warned: set[str] = set()  # soft plausibility warnings already shown to the model
-    trace = {"question": question, "data_path": str(data_path), "model": model, "effort": effort,
+    trace = {"question": question, "context": context, "data_path": str(data_path), "model": model, "effort": effort,
              "started_at": datetime.now(timezone.utc).isoformat(), "steps": [], "stop_reason": None,
              "answer": None, "price_known": True,
              "totals": {"prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0,
@@ -188,7 +193,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                     elif name == "submit_answer":
                         submissions += 1
                         last_attempt = submissions >= MAX_SUBMISSIONS
-                        answer, problems = review_submission(args, [profile, question] + outputs, outputs, last_attempt, warned)
+                        answer, problems = review_submission(args, [profile, asked] + outputs, outputs, last_attempt, warned)
                         if answer is not None:
                             content = "Answer accepted."
                         elif last_attempt:

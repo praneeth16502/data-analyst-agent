@@ -136,3 +136,12 @@ def test_implausible_rate_on_the_last_attempt_is_flagged_for_review(data):
     answer, trace, _ = run([RATIOS, bad, bad, rate_answer(30.67)], data)
     assert trace["stop_reason"] == "needs_review" and answer.needs_review
     assert any(c.startswith("UNCHECKED plausibility") for c in answer.code_checks)
+
+
+def test_context_reaches_the_model_and_counts_as_a_source(data):
+    fake = FakeModel([("submit_answer", submit(1.27, 1.27, status="answered"))])
+    answer, trace = run_agent("Total sales in USD?", str(data), client=NS(chat=NS(completions=fake)),
+                              context="use 1.27 USD per GBP")
+    assert "use 1.27 USD per GBP" in fake.requests[0][1]["content"]
+    assert trace["context"] == "use 1.27 USD per GBP"
+    assert answer is not None and not answer.needs_review  # 1.27 is traceable to the user's context
