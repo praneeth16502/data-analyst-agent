@@ -22,7 +22,7 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 3. **Code checks the answer** ✅: provenance, capped retry, then `needs_review`; confidence capped by code. Live on the Mac.
 4. **Eval suite** ✅: 20 questions (8 given, 4 unanswerable/ambiguous, 2 extra, 6 edge cases), references from pandas confirmed by SQL, code-only scoring, `python eval.py --runs 3`. Two real runs: 75% and 70% (same code; noise about ±5–10 points).
 5. **Self-checks and robustness** ✅ built (60 offline tests; eval re-run to do): plausibility checks in code (D24), a second-method cross-check in the prompt (D25), and the agent's code no longer sees secrets (D23). Replaying 25 real answers flags the wrong q07 and none of the 18 passing ones. Kept only if the eval holds or improves.
-6. **Generality and demo readiness**: run on a second, different dataset with no code changes; `--context` to answer a clarifying question in the live demo; pinned versions; README with run commands; check prices.
+6. **Generality and demo readiness** ✅ built (61 offline tests; live runs to do): `ask.py --context` (D26); 8 questions on a second, unrelated dataset, UCI Bike Sharing, with no agent code changes (D27); versions pinned and verified (D28); README; gpt-5 prices checked.
 7. **After lunch**: new requirements, triaged by their effect on correctness and the held-out score; each change re-measured with the eval.
 8. **Wrap-up**: a 3-minute walkthrough built from this file.
 
@@ -122,6 +122,9 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - **D23 The agent's code gets an allowlist of environment variables** (PATH, LANG, LC_ALL, TMPDIR, SYSTEMROOT). Before, it inherited everything, including the API key, so "print os.environ" would have shown the key in the answer and the trace. An allowlist, not a denylist, so any new secret is hidden by default. A test plants a fake key and checks it can't be seen; the test fails without the fix.
 - **D24 Plausibility checks in code, hard and soft.** Hard (never right): NaN, infinity, an empty or "nan" result → rejected like an untraceable number. Soft (usually a wrong definition, occasionally true): a rate or share outside 0–100% (growth and run-rate excluded), a fractional count → sent back once as "investigate the rows driving it". If the agent resubmits the same values, we accept with confidence capped at medium and record the warning. On the last attempt, an uninvestigated warning means needs_review. Soft, not hard, because a hard rule would block real edge cases. Checked by replaying 25 real answers: it catches the q07 candle letters at ~3,000% and flags none of the 18 passing answers. The replay also showed "run-rate" being read as a rate, now excluded.
 - **D25 The prompt asks for a second-method cross-check** (another grouping or filter route, or a total it should add up to, with both printed) and for a look at the rows behind any surprising result. Code already checks reproduction (same number in two runs); this asks for two *methods*, which code can't verify. So it's prompt-only, and judged by the eval.
+- **D26 `--context` for clarifications.** When the agent asks a question, the user re-asks with `--context "..."`. It's shown with the question, recorded in the trace, and numbers in it count as sources (e.g. a given exchange rate). Re-asking from scratch, not resuming a conversation: simpler and fully traced, but it repeats the work (cost).
+- **D27 Generality is tested, not claimed.** We chose UCI Bike Sharing (daily rentals, weather, coded columns) because it's unlike retail: different domain, coded categories whose meanings are only in a readme the agent never sees, dates as text, and no price column. 8 held-out questions: 5 numbers or labels, 2 to refuse (revenue with no prices, 2013 beyond the data), and 1 coded-column trap. Season 3 covers 21 Jun–22 Sep, which is summer by the calendar but "fall" in the readme, so the code or either name passes. Answers are built in pandas and confirmed in SQL. `eval.py --questions` added; runs are only compared with the same data and question set.
+- **D28 Pinned versions** to the Mac's environment (pandas 3.1.2, openai 3.66.0, and so on). With the pins installed in the container, the retail answer key rebuilt byte-for-byte identical, SQL checks passed, and 61 tests passed.
 
 ## Eval results
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
@@ -150,7 +153,9 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - Data protection is a guard against accidents, not a sandbox: code running as the same user could still find and change files.
 - The read-only rule (D22) is prompt-only. The data is protected in code (D19), but nothing in code stops the agent from *claiming* an action. With more time: a code check that rejects answers claiming a change was made.
 - The agent can over-ask (q14): it sometimes asks for clarification when a standard definition exists. That's safe but less useful.
-- Cost per question was measured on the first full eval (mean $0.036). The default model name and prices are unverified against the current OpenAI catalogue.
+- Cost per question was measured on the first full eval (mean $0.036). gpt-5 prices match OpenAI's published rates (Dec 2026); gpt-5-mini's are not re-checked.
+- The generality dataset is clean (no duplicates, returns or nulls), so it tests "no hard-coded knowledge", not messiness. A messy second dataset would be the next test.
+- The profiler doesn't parse dates stored as text (CSV), so it shows no date range for them; the agent has to find it with code. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
 
 ## Next steps with more time

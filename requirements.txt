@@ -1,6 +1,9 @@
-openai
-pandas
-pyarrow
-openpyxl
-pydantic>=2
-pytest
+# Pinned to the versions the eval was run with (Python 3.12, macOS). Newer versions likely work,
+# but references and scores were verified with exactly these.
+openai==3.66.0
+pandas==3.1.2
+numpy==2.5.5
+pyarrow==26.0.1
+openpyxl==3.1.5
+pydantic==2.14.4
+pytest==9.2.0

@@ -20,7 +20,9 @@ MAX_SUBMISSIONS = 3  # first answer + 2 retries with the problems fed back; then
 MAX_COST_USD = 0.50
 TRACE_DIR = Path("traces")
 
-# USD per million tokens: (input, cached input, output). Verify against OpenAI's pricing page before relying on it.
+# USD per million tokens: (input, cached input, output). gpt-5 checked against OpenAI's gpt-5 model page in Dec 2026
+# ($1.25 / $0.125 / $10). gpt-5-mini is the launch price, not re-checked. Newer models are not listed: they are costed
+# high and flagged, never under-counted.
 PRICES = {
     "gpt-5": (1.25, 0.125, 10.00),
     "gpt-5-mini": (0.25, 0.025, 2.00),
