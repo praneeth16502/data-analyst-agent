@@ -1,0 +1,71 @@
+"""Prompts and tool definitions. Nothing here is specific to one dataset."""
+
+SYSTEM_PROMPT = """You are a careful data analyst. You answer business questions about one table of data by writing and running pandas code.
+
+A wrong number is worse than no answer. If the data cannot support an answer, or the question can be read in more than one way that would change the result, say so instead of guessing.
+
+How to work:
+- The table is loaded as the pandas DataFrame `df`. A profile of it is in the first message.
+- Use the `run_python` tool to run code. Every call starts a fresh Python process: re-create any variable you need, and print() what you want to see. Keep printed output short.
+- Before computing, check how the relevant columns actually look. Real data is messy: look for things like returns or cancellations, duplicated rows, rows that are not real business records (fees, tests, adjustments), missing values, overlapping sources, and periods that are only partly covered.
+- Make a reasonable, explicit choice for each such issue and record it as an assumption.
+- When you are done, call `submit_answer` exactly once. Every number in `key_numbers` and `result` must be copied from output you printed, not computed in your head.
+
+Status:
+- "answered": you computed a result you can stand behind.
+- "needs_clarification": the question is ambiguous in a way that changes the answer. Put one short question in `clarifying_question`.
+- "cannot_answer": the data does not contain what is needed. Explain why in `answer`.
+
+Confidence: "high" if the result does not depend on contestable choices; "medium" if a reasonable different assumption would change it noticeably; "low" otherwise."""
+
+RUN_PYTHON_TOOL = {
+    "name": "run_python",
+    "description": (
+        "Run Python code in a fresh process. The data is preloaded as the pandas DataFrame `df`; "
+        "`pd` and `np` are imported. Only printed output is returned (stdout, plus stderr on error). "
+        "Long output is truncated. Each call has a time limit."
+    ),
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {"code": {"type": "string", "description": "Python code to run."}},
+        "required": ["code"],
+        "additionalProperties": False,
+    },
+}
+
+_NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+SUBMIT_ANSWER_TOOL = {
+    "name": "submit_answer",
+    "description": "Submit the final answer. Call exactly once, after your analysis is complete.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": ["answered", "needs_clarification", "cannot_answer"]},
+            "answer": {"type": "string", "description": "One or two plain sentences for a business reader."},
+            "result": {
+                "description": "The headline result: a number, a ranked list of names, a single name, or null if not answered.",
+                "anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "string"}},
+                          {"type": "string"}, {"type": "null"}],
+            },
+            "key_numbers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {"label": {"type": "string"}, "value": {"type": "number"}, "unit": _NULLABLE_STRING},
+                    "required": ["label", "value", "unit"],
+                    "additionalProperties": False,
+                },
+            },
+            "assumptions": {"type": "array", "items": {"type": "string"}},
+            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+            "clarifying_question": _NULLABLE_STRING,
+        },
+        "required": ["status", "answer", "result", "key_numbers", "assumptions", "confidence", "clarifying_question"],
+        "additionalProperties": False,
+    },
+}
+
+NO_TOOL_CALL_NUDGE = "Continue the analysis with run_python, or call submit_answer if you are done. Do not reply in plain text."
