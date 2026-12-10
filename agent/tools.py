@@ -12,6 +12,7 @@ from agent.data import load, prepare
 from agent.schemas import ToolResult
 
 MAX_OUTPUT_CHARS = 6000
+PROFILE_VERSION = 2  # bump when profile() output changes, so cached profiles are rebuilt
 DEFAULT_TIMEOUT_S = 60
 
 # Runs in a fresh Python process for every call: no state leaks between calls,
@@ -61,8 +62,26 @@ def _shape(value: str) -> str:
 
 def profile(df: pd.DataFrame) -> str:
     """Compact, dataset-agnostic summary for the model's context."""
-    lines = [f"Rows: {len(df):,}  Columns: {len(df.columns)}",
-             f"Fully duplicated rows: {int(df.duplicated().sum()):,}", ""]
+    lines = [f"Rows: {len(df):,}  Columns: {len(df.columns)}"]
+    # Columns we add ourselves (e.g. which sheet a row came from) start with "_". They make copies of the
+    # same record look different, so count duplicates on the original columns only.
+    added = [c for c in df.columns if str(c).startswith("_")]
+    original = [c for c in df.columns if c not in added]
+    if added:
+        lines.append(f"Columns added by the loader (not in the source data): {added}")
+        lines.append(f"Duplicated rows, comparing original columns only (ignoring {added}): "
+                     f"{int(df.duplicated(original).sum()):,}")
+        lines.append(f"Duplicated rows, comparing all columns: {int(df.duplicated().sum()):,}")
+        # Show each source's date coverage so overlapping sources are visible.
+        for src in added:
+            if df[src].nunique() <= 25:
+                for dcol in [c for c in original if pd.api.types.is_datetime64_any_dtype(df[c])]:
+                    ranges = df.groupby(src)[dcol].agg(["min", "max", "size"])
+                    for name, r in ranges.iterrows():
+                        lines.append(f"  {src}={name!r}: {dcol} {r['min']} .. {r['max']} ({r['size']:,} rows)")
+    else:
+        lines.append(f"Fully duplicated rows: {int(df.duplicated().sum()):,}")
+    lines.append("")
     for col in df.columns:
         s = df[col]
         nulls = int(s.isna().sum())
@@ -92,7 +111,7 @@ def profile(df: pd.DataFrame) -> str:
 def profile_text(data_path: str | Path) -> str:
     """Profile cached next to the Parquet file: computed once per dataset, then reused."""
     parquet = prepare(data_path)
-    cache = parquet.with_suffix(".profile.txt")
+    cache = parquet.with_suffix(f".profile.v{PROFILE_VERSION}.txt")  # new profiler version -> new cache
     if not cache.exists() or cache.stat().st_mtime < parquet.stat().st_mtime:
         cache.write_text(profile(pd.read_parquet(parquet)))
     return cache.read_text()
