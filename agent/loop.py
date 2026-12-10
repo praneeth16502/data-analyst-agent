@@ -10,7 +10,7 @@ import openai
 from pydantic import ValidationError
 
 from agent.prompts import NO_TOOL_CALL_NUDGE, RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL, SYSTEM_PROMPT
-from agent.checks import check_provenance, reproduction_count
+from agent.checks import check_plausibility, check_provenance, reproduction_count
 from agent.schemas import AgentAnswer, Status
 from agent.tools import profile_text, run_python
 
@@ -61,27 +61,46 @@ def _save_trace(trace: dict) -> Path:
     return path
 
 
-def review_submission(args: dict, sources: list[str], outputs: list[str],
-                      last_attempt: bool) -> tuple[AgentAnswer | None, list[str]]:
+def review_submission(args: dict, sources: list[str], outputs: list[str], last_attempt: bool,
+                      warned: set[str] | None = None) -> tuple[AgentAnswer | None, list[str]]:
     """Check a submitted answer in code. Returns (accepted answer or None, problems found).
 
     Before the last attempt, any problem rejects the answer so the model can fix it.
     On the last attempt, a well-formed answer is accepted but flagged needs_review, never silently trusted.
+    Soft plausibility warnings reject only the first time they are seen (`warned` remembers them across
+    attempts): if the agent investigates and resubmits the same values, the answer is accepted with
+    confidence capped at medium, because a rate above 100% can occasionally be real.
     """
+    warned = set() if warned is None else warned
     args = {k: v for k, v in args.items() if k not in ("needs_review", "code_checks")}  # code-only fields
     try:
         candidate = AgentAnswer.model_validate(args)
     except ValidationError as e:
         return None, [f"{'.'.join(map(str, err['loc'])) or 'answer'}: {err['msg']}" for err in e.errors()]
 
-    problems = check_provenance(candidate, sources)
-    if problems and not last_attempt:
-        return None, problems
-    if problems:
+    provenance = check_provenance(candidate, sources)
+    hard, soft = check_plausibility(candidate) if candidate.status == Status.answered else ([], [])
+    new_soft = [w for w in soft if w not in warned]
+    warned.update(soft)
+    problems = provenance + hard
+    if (problems or new_soft) and not last_attempt:
+        return None, problems + [f"Plausibility check: {w}" for w in new_soft]
+    if provenance:
         candidate.needs_review = True
-        candidate.code_checks += [f"FAILED provenance: {p}" for p in problems]
+        candidate.code_checks += [f"FAILED provenance: {p}" for p in provenance]
     else:
         candidate.code_checks.append("provenance: every reported value appears in printed output")
+    if hard:
+        candidate.needs_review = True
+        candidate.code_checks += [f"FAILED plausibility: {p}" for p in hard]
+    if new_soft:  # only possible on the last attempt: the agent never got to investigate
+        candidate.needs_review = True
+        candidate.code_checks += [f"UNCHECKED plausibility: {w}" for w in new_soft]
+    elif soft:
+        candidate.code_checks += [f"plausibility warning kept after the agent re-checked: {w}" for w in soft]
+        if candidate.confidence == "high":
+            candidate.confidence = "medium"
+            candidate.code_checks.append("confidence capped from high to medium (plausibility warning)")
 
     if candidate.status == Status.answered:
         runs = reproduction_count(candidate.result, outputs)
@@ -105,6 +124,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
     ]
     outputs: list[str] = []  # printed output of every code run, in order
     submissions, gave_up = 0, False
+    warned: set[str] = set()  # soft plausibility warnings already shown to the model
     trace = {"question": question, "data_path": str(data_path), "model": model, "effort": effort,
              "started_at": datetime.now(timezone.utc).isoformat(), "steps": [], "stop_reason": None,
              "answer": None, "price_known": True,
@@ -168,7 +188,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                     elif name == "submit_answer":
                         submissions += 1
                         last_attempt = submissions >= MAX_SUBMISSIONS
-                        answer, problems = review_submission(args, [profile, question] + outputs, outputs, last_attempt)
+                        answer, problems = review_submission(args, [profile, question] + outputs, outputs, last_attempt, warned)
                         if answer is not None:
                             content = "Answer accepted."
                         elif last_attempt:

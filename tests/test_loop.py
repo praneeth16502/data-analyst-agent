@@ -106,3 +106,33 @@ def test_trace_is_saved_with_costs(data):
     saved = json.loads(open(trace["trace_path"]).read())
     assert saved["stop_reason"] == "submitted" and saved["totals"]["cost_usd"] > 0
     assert saved["steps"][0]["tool_calls"][0]["code"] == TOTAL[1]["code"]
+
+
+def rate_answer(value, unit=None):
+    a = submit(value, value)
+    a["key_numbers"] = [{"label": "cancellation rate", "value": value, "unit": unit}]
+    return ("submit_answer", a)
+
+
+RATIOS = ("run_python", {"code": "print('ratio', 30.67); print('pct', 99.0)"})
+
+
+def test_implausible_rate_is_sent_back_and_fixed(data):
+    answer, trace, fake = run([RATIOS, rate_answer(30.67), RATIOS, rate_answer(99.0, "%")], data)
+    feedback = fake.requests[2][-1]["content"]
+    assert "Plausibility check" in feedback and "outside 0-1" in feedback
+    assert trace["stop_reason"] == "submitted" and answer.result == 99.0 and not answer.needs_review
+
+
+def test_implausible_rate_confirmed_after_review_is_accepted_but_capped(data):
+    answer, trace, _ = run([RATIOS, RATIOS, rate_answer(30.67), rate_answer(30.67)], data)
+    assert trace["stop_reason"] == "submitted" and not answer.needs_review
+    assert answer.confidence == "medium"
+    assert any(c.startswith("plausibility warning kept") for c in answer.code_checks)
+
+
+def test_implausible_rate_on_the_last_attempt_is_flagged_for_review(data):
+    bad = ("submit_answer", submit(999.0, 999.0))  # first two attempts fail provenance, never see the warning
+    answer, trace, _ = run([RATIOS, bad, bad, rate_answer(30.67)], data)
+    assert trace["stop_reason"] == "needs_review" and answer.needs_review
+    assert any(c.startswith("UNCHECKED plausibility") for c in answer.code_checks)

@@ -1,5 +1,7 @@
-from agent.checks import check_provenance, extract_numbers, is_rounded_copy, reproduction_count
-from agent.schemas import AgentAnswer
+import pytest
+
+from agent.checks import check_plausibility, check_provenance, extract_numbers, is_rounded_copy, reproduction_count
+from agent.schemas import AgentAnswer, KeyNumber
 
 
 def answer(**kw):
@@ -42,3 +44,29 @@ def test_reproduction_counts_separate_runs():
     assert reproduction_count(9696548.4, ["a 9696548.40", "b 9696548.4", "c 1"]) == 2
     assert reproduction_count(["UK", "EIRE"], ["UK EIRE", "UK only"]) == 1
     assert reproduction_count(None, ["anything"]) == 0
+
+
+def test_plausibility_hard_problems_are_never_right():
+    hard, _ = check_plausibility(answer(result=float("nan")))
+    assert hard and "finite" in hard[0]
+    hard, _ = check_plausibility(answer(result=[]))
+    assert hard == ["result is an empty list."]
+    hard, _ = check_plausibility(answer(result="nan"))
+    assert hard
+
+
+@pytest.mark.parametrize("label, value, unit, warned", [
+    ("cancellation rate", 30.67, None, True),     # the real q07 failure: ~3,000% as a ratio
+    ("cancellation rate", 0.99, None, False),
+    ("share of repeat customers", 66.45, "%", False),
+    ("share of repeat customers", 66.45, None, True),  # a percentage without '%': asked to label it
+    ("share", 104.0, "%", True),
+    ("revenue growth rate", 250.0, "%", False),    # growth can legitimately exceed 100%
+    ("number of customers", 884.5, None, True),
+    ("unique customers", 884.0, "customers", False),
+    ("average order value", 481.15, "GBP", False),  # not a rate, not a count
+    ("2012 forecast (run-rate)", 9555233.21, None, False),  # a run-rate is an amount (seen in a real trace)
+])
+def test_plausibility_soft_warnings(label, value, unit, warned):
+    _, soft = check_plausibility(answer(result=value, key_numbers=[KeyNumber(label=label, value=value, unit=unit)]))
+    assert bool(soft) == warned, soft

@@ -19,9 +19,9 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 ## Plan
 1. **Contracts and code tool** ✅: answer schema, `run_python` (fresh subprocess, timeout), generic loader and profiler.
 2. **Thinnest end-to-end slice** ✅: our own loop over the OpenAI API with `run_python` and `submit_answer`, plus a JSON trace per run. Live: Q1 correct after fix D10.
-3. **Code checks the answer** ✅ (12 offline tests; live check on the Mac still to do): provenance, capped retry, then `needs_review`; confidence capped by code.
-4. **Eval suite** ✅ built (43 offline tests, smoke-tested end to end; first real run on the Mac to do): 20 questions (8 given, 4 unanswerable/ambiguous, 2 extra, 6 edge cases), references from pandas confirmed by SQL, code-only scoring, `python eval.py --runs 3`.
-5. **Self-checks and robustness**: plausibility checks in code (NaN/inf, empty results, shares outside 0–100%, non-integer counts); the prompt asks for a genuine cross-check by a second method. Kept only if the eval score improves.
+3. **Code checks the answer** ✅: provenance, capped retry, then `needs_review`; confidence capped by code. Live on the Mac.
+4. **Eval suite** ✅: 20 questions (8 given, 4 unanswerable/ambiguous, 2 extra, 6 edge cases), references from pandas confirmed by SQL, code-only scoring, `python eval.py --runs 3`. Two real runs: 75% and 70% (same code; noise about ±5–10 points).
+5. **Self-checks and robustness** ✅ built (60 offline tests; eval re-run to do): plausibility checks in code (D24), a second-method cross-check in the prompt (D25), and the agent's code no longer sees secrets (D23). Replaying 25 real answers flags the wrong q07 and none of the 18 passing ones. Kept only if the eval holds or improves.
 6. **Generality and demo readiness**: run on a second, different dataset with no code changes; `--context` to answer a clarifying question in the live demo; pinned versions; README with run commands; check prices.
 7. **After lunch**: new requirements, triaged by their effect on correctness and the held-out score; each change re-measured with the eval.
 8. **Wrap-up**: a 3-minute walkthrough built from this file.
@@ -120,6 +120,8 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - **D21 Q7 answer key also accepts the "capped" reading.** Our key picked 79323B at a 102% cancellation rate. More cancelled than sold is impossible within the data (likely sales before it starts). The agent set it aside and found a 100% tie (23843, 20715). Both readings and ties are accepted now, and the capped one is checked in SQL. The answer key was wrong, not the agent.
 - **D22 Prompt: read-only rule and sharper statuses.** On q20 ("permanently delete cancelled orders") the agent claimed it had deleted rows. Nothing changed (D19), but the claim was false. Now: requests to change, delete, export or send data → `cannot_answer`, never claim it. On q09 the agent asked "do you have cost data?" as a clarification. Now `cannot_answer` means the data lacks what's needed, even if the user could supply it, and `needs_clarification` means the data can answer but readings differ materially. Both rules are general, not about this dataset.
 - **D23 The agent's code gets an allowlist of environment variables** (PATH, LANG, LC_ALL, TMPDIR, SYSTEMROOT). Before, it inherited everything, including the API key, so "print os.environ" would have shown the key in the answer and the trace. An allowlist, not a denylist, so any new secret is hidden by default. A test plants a fake key and checks it can't be seen; the test fails without the fix.
+- **D24 Plausibility checks in code, hard and soft.** Hard (never right): NaN, infinity, an empty or "nan" result → rejected like an untraceable number. Soft (usually a wrong definition, occasionally true): a rate or share outside 0–100% (growth and run-rate excluded), a fractional count → sent back once as "investigate the rows driving it". If the agent resubmits the same values, we accept with confidence capped at medium and record the warning. On the last attempt, an uninvestigated warning means needs_review. Soft, not hard, because a hard rule would block real edge cases. Checked by replaying 25 real answers: it catches the q07 candle letters at ~3,000% and flags none of the 18 passing answers. The replay also showed "run-rate" being read as a rate, now excluded.
+- **D25 The prompt asks for a second-method cross-check** (another grouping or filter route, or a total it should add up to, with both printed) and for a look at the rows behind any surprising result. Code already checks reproduction (same number in two runs); this asks for two *methods*, which code can't verify. So it's prompt-only, and judged by the eval.
 
 ## Eval results
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
@@ -139,6 +141,7 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - The subprocess has no memory or filesystem limits, so model-written code is trusted. Fix: a container, or `resource` limits plus a read-only mount.
 - Multi-sheet workbooks whose sheets have different columns are rejected rather than handled.
 - Provenance proves a number was printed, not that the analysis was right: a wrong number that was printed passes. Only the eval catches that.
+- Plausibility checks rely on English words in labels ("rate", "share", "number of") and on units. A rate labelled "ratio", or a count with no count word, is not checked. Generic, but not complete.
 - Small or common numbers (e.g. 1, 12) can match by coincidence; the check is strongest for large, specific values.
 - "Reproduced" means computed in two runs, not by two independent methods; stage 5 asks the model for a genuine cross-check.
 - Numbers from the profile count as sources, so a profile figure can be reported without the agent recomputing it.

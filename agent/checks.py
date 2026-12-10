@@ -5,10 +5,14 @@ actually printed by its code (or that appears in the question or the data profil
 Rule 2 (names): every name in a list/text result must appear in printed output.
 Rule 3 (reproduction): the headline result should appear in at least two separate code runs.
 Each run is a fresh process, so a second appearance means it was computed again, not just re-printed.
+Rule 4 (plausibility): values must make sense for what they claim to be. "Hard" problems are never right
+(NaN, infinity, an empty result). "Soft" warnings are usually a wrong definition but can be true
+(a rate above 100%, a fractional count), so the agent is asked to investigate, not forced to change.
 
 These checks catch invented or mis-copied numbers. They cannot tell whether the analysis itself
 was right: a wrong number that was printed passes. That is what the eval is for.
 """
+import math
 import re
 from decimal import Decimal
 
@@ -68,3 +72,37 @@ def reproduction_count(result, outputs: list[str]) -> int:
     if not names:
         return 0
     return sum(all(name_in(n, out) for n in names) for out in outputs)
+
+
+# Words that mark a key number as a rate or share (bounded) or a count (whole). Generic, not dataset-specific.
+_RATE = re.compile(r"(?<!run[- ])\b(rate|share|percent|percentage|proportion|pct)\b", re.I)  # not "run-rate" (an amount)
+_CHANGE = re.compile(r"\b(growth|change|increase|decrease|uplift|lift|difference|vs)\b", re.I)  # may exceed 100%
+_COUNT_UNITS = {"count", "customers", "orders", "invoices", "transactions", "products", "items", "rows", "people"}
+_COUNT_LABEL = re.compile(r"^\s*(number of|count of|count|#)\b", re.I)
+
+
+def check_plausibility(answer) -> tuple[list[str], list[str]]:
+    """Return (hard problems, soft warnings) for an answered result."""
+    hard, soft = [], []
+    result = answer.result
+    if isinstance(result, float) and not math.isfinite(result):
+        hard.append(f"result is {result}; it must be a finite number.")
+    if isinstance(result, str) and result.strip().lower() in ("", "nan", "inf", "-inf", "none", "null"):
+        hard.append(f"result {result!r} is not a real answer.")
+    if isinstance(result, list) and not [r for r in result if str(r).strip()]:
+        hard.append("result is an empty list.")
+    for kn in answer.key_numbers:
+        v, unit = kn.value, (kn.unit or "").strip().lower()
+        if not math.isfinite(v):
+            hard.append(f"key_number {kn.label!r} is {v}; it must be a finite number.")
+            continue
+        if (_RATE.search(kn.label) or "%" in unit) and not _CHANGE.search(kn.label):
+            low, high, shown = (0, 100, "0-100%") if "%" in unit else (0, 1, "0-1 (use unit '%' for a percentage)")
+            if not low <= v <= high:
+                soft.append(f"{kn.label!r} = {v} is a rate/share outside {shown}. This usually means the numerator "
+                            "counts rows the denominator does not (adjustments, write-offs, or events that started "
+                            "before the data). Look at the rows driving it. If it is truly correct, resubmit and "
+                            "explain why in assumptions.")
+        if (unit in _COUNT_UNITS or _COUNT_LABEL.search(kn.label)) and abs(v - round(v)) > 1e-9:
+            soft.append(f"{kn.label!r} = {v} is a count but not a whole number. Check what was counted.")
+    return hard, soft
