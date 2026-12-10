@@ -188,7 +188,7 @@ Ordered by what most improves trust in the numbers on unseen questions.
 **What I would not do:** add an agent framework, a vector database or a model as judge. None of our failures came from missing those, and each adds things that can break and are harder to explain.
 
 ## Wrap-up (3 minutes, to say out loud)
-**1. What it is (20s).** An agent that answers plain-English questions about a data table. It writes and runs pandas through our own tool, and returns an answer with key numbers, assumptions and confidence, or asks, or says it can't. No framework: about 300 lines of loop, tools and checks over the OpenAI API.
+**1. What it is (20s).** An agent that answers plain-English questions about a data table. It writes and runs pandas through our own tool, and returns an answer with key numbers, assumptions and confidence, or asks, or says it can't. No framework: about 500 lines of plain Python (loop, tools, checks) over the OpenAI API.
 
 **2. The core idea: the model proposes, code verifies (40s).**
 - Every number must be copied from output the code actually printed; made-up numbers are rejected with the reason.
