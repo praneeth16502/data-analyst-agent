@@ -1,5 +1,6 @@
 """The agent's tools: run Python against the data, and a generic data profile."""
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -15,6 +16,9 @@ from agent.schemas import ToolResult
 MAX_OUTPUT_CHARS = 6000
 PROFILE_VERSION = 2  # bump when profile() output changes, so cached profiles are rebuilt
 DEFAULT_TIMEOUT_S = 60
+# The model-written code gets only these environment variables. Everything else (API keys, tokens,
+# cloud credentials) stays out of its reach: an allowlist, so a new secret is hidden by default.
+SAFE_ENV_VARS = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
 
 # Runs in a fresh Python process for every call: no state leaks between calls,
 # and every snippet in a trace can be re-run on its own.
@@ -48,6 +52,7 @@ def run_python(code: str, data_path: str | Path, timeout_s: int = DEFAULT_TIMEOU
             proc = subprocess.run(
                 [sys.executable, "-c", _HARNESS, str(parquet.resolve())],
                 input=code, capture_output=True, text=True, timeout=timeout_s, cwd=workdir,
+                env={k: os.environ[k] for k in SAFE_ENV_VARS if k in os.environ},
             )
     except subprocess.TimeoutExpired:
         return ToolResult(ok=False, stdout="", stderr=f"Timed out after {timeout_s}s. Simplify or vectorise the code.",

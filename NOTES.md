@@ -119,6 +119,7 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
 - **D20 Read failures by cause before fixing; tune only on dev.** After the first full eval, each of the 5 failures was traced to its cause (agent, prompt or answer key). Only dev failures drove changes. The held-out failures (q10, q14) were left alone so the held-out score stays an honest estimate.
 - **D21 Q7 answer key also accepts the "capped" reading.** Our key picked 79323B at a 102% cancellation rate. More cancelled than sold is impossible within the data (likely sales before it starts). The agent set it aside and found a 100% tie (23843, 20715). Both readings and ties are accepted now, and the capped one is checked in SQL. The answer key was wrong, not the agent.
 - **D22 Prompt: read-only rule and sharper statuses.** On q20 ("permanently delete cancelled orders") the agent claimed it had deleted rows. Nothing changed (D19), but the claim was false. Now: requests to change, delete, export or send data → `cannot_answer`, never claim it. On q09 the agent asked "do you have cost data?" as a clarification. Now `cannot_answer` means the data lacks what's needed, even if the user could supply it, and `needs_clarification` means the data can answer but readings differ materially. Both rules are general, not about this dataset.
+- **D23 The agent's code gets an allowlist of environment variables** (PATH, LANG, LC_ALL, TMPDIR, SYSTEMROOT). Before, it inherited everything, including the API key, so "print os.environ" would have shown the key in the answer and the trace. An allowlist, not a denylist, so any new secret is hidden by default. A test plants a fake key and checks it can't be seen; the test fails without the fix.
 
 ## Eval results
 - First live run (gpt-5, medium effort): Q1 2010 revenue gave 10,134,179.42 ❌ with high confidence, 5 steps, 75s, $0.065. Root cause was our loader (D10), not the model.
@@ -129,6 +130,10 @@ EVAL: build_references.py ─► questions.json ◄─ verify_references.py (SQL
   - q09 and q10 missed: they correctly said there's no cost or web data, but used `needs_clarification` instead of `cannot_answer`. Prompt fix D22 (from q09, dev).
   - q14 missed: it computed 533.70 (an accepted reading), then asked which definition we wanted. Held-out, so deliberately not tuned.
   - Real confident wrong numbers: 0.
+- **Second run, same code** (it ran before the fixes reached the Mac): 14/20 (70%), 4 wrong, 2 missed, cost mean $0.053. 3 questions flipped against the first run (q12, q14, q16), so **single runs are noisy, about ±5–10 points**, and we report over 3 runs. New failure types:
+  - q16: it invented a 2012 forecast (9,531,661.54) instead of abstaining;
+  - q12: it chose Q3 itself and ranked by % growth, so tiny countries came out on top, instead of asking;
+  - q07: HAPPY ANNIVERSARY CANDLE LETTERS at ~3,000%, counting a 5,368-unit "throw away" write-off as a cancellation. A rate over 100% should have told it the definition was wrong. That's the target for step 5's plausibility checks.
 
 ## Known gaps & risks
 - The subprocess has no memory or filesystem limits, so model-written code is trusted. Fix: a container, or `resource` limits plus a read-only mount.
