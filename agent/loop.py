@@ -1,35 +1,45 @@
-"""The agent: a plain loop over the Messages API with two tools, plus a trace of every step."""
+"""The agent: a plain loop over OpenAI's Chat Completions API with two tools, plus a trace of every step."""
 import json
 import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import anthropic
+import openai
 from pydantic import ValidationError
 
 from agent.prompts import NO_TOOL_CALL_NUDGE, RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL, SYSTEM_PROMPT
 from agent.schemas import AgentAnswer
 from agent.tools import profile_text, run_python
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "gpt-5"
 MAX_STEPS = 15
 MAX_COST_USD = 0.50
 TRACE_DIR = Path("traces")
 
-# USD per million tokens: (input, output, cache write, cache read).
+# USD per million tokens: (input, cached input, output). Verify against OpenAI's pricing page before relying on it.
 PRICES = {
-    "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
-    "claude-opus-4-8": (5.00, 25.00, 6.25, 0.50),
+    "gpt-5": (1.25, 0.125, 10.00),
+    "gpt-5-mini": (0.25, 0.025, 2.00),
 }
-_UNKNOWN_MODEL_PRICE = max(PRICES.values())  # if a fallback model answers, over-estimate rather than under
+# Unknown model: assume a high price so the cost cap stops early rather than late, and flag it in the trace.
+_UNKNOWN_MODEL_PRICE = (15.00, 15.00, 60.00)
 
 
-def _cost(model: str, usage) -> float:
-    p_in, p_out, p_write, p_read = PRICES.get(model, _UNKNOWN_MODEL_PRICE)
-    return (usage.input_tokens * p_in + usage.output_tokens * p_out
-            + (usage.cache_creation_input_tokens or 0) * p_write
-            + (usage.cache_read_input_tokens or 0) * p_read) / 1e6
+def _price(model: str) -> tuple[tuple[float, float, float], bool]:
+    # The API may return a dated snapshot name, e.g. "gpt-5-2025-08-07": match on the longest known prefix.
+    for name in sorted(PRICES, key=len, reverse=True):
+        if model == name or model.startswith(name + "-2"):
+            return PRICES[name], True
+    return _UNKNOWN_MODEL_PRICE, False
+
+
+def _cost(model: str, usage) -> tuple[float, bool]:
+    (p_in, p_cached, p_out), known = _price(model)
+    cached = (usage.prompt_tokens_details.cached_tokens or 0) if usage.prompt_tokens_details else 0
+    # prompt_tokens includes the cached tokens; completion_tokens includes reasoning tokens.
+    cost = ((usage.prompt_tokens - cached) * p_in + cached * p_cached + usage.completion_tokens * p_out) / 1e6
+    return cost, known
 
 
 def _tool_output(result) -> str:
@@ -48,70 +58,82 @@ def _save_trace(trace: dict) -> Path:
 
 
 def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort: str = "medium",
-              client: anthropic.Anthropic | None = None) -> tuple[AgentAnswer | None, dict]:
+              client: openai.OpenAI | None = None) -> tuple[AgentAnswer | None, dict]:
     """Answer one question. Returns (answer or None, trace). The trace is always saved."""
-    client = client or anthropic.Anthropic(max_retries=3, timeout=180)  # SDK retries 429/5xx/timeouts with backoff
-    messages = [{"role": "user", "content": f"Data profile:\n{profile_text(data_path)}\n\nQuestion: {question}"}]
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": f"Data profile:\n{profile_text(data_path)}\n\nQuestion: {question}"},
+    ]
     trace = {"question": question, "data_path": str(data_path), "model": model, "effort": effort,
              "started_at": datetime.now(timezone.utc).isoformat(), "steps": [], "stop_reason": None,
-             "answer": None, "totals": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-                                         "cache_write_tokens": 0, "cost_usd": 0.0}}
+             "answer": None, "price_known": True,
+             "totals": {"prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0,
+                        "reasoning_tokens": 0, "cost_usd": 0.0}}
     answer, start = None, time.monotonic()
     try:
+        # The SDK retries connection errors, 408/409/429 and 5xx with backoff; it raises if the key is missing.
+        client = client or openai.OpenAI(max_retries=3, timeout=180)
         for step in range(1, MAX_STEPS + 1):
             t0 = time.monotonic()
-            response = client.beta.messages.create(
+            response = client.chat.completions.create(
                 model=model,
-                max_tokens=16000,
-                system=SYSTEM_PROMPT,
-                tools=[RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL],
                 messages=messages,
-                output_config={"effort": effort},
-                cache_control={"type": "ephemeral"},  # cache the growing conversation prefix between steps
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",  # if the model declines, the API retries on a recommended fallback model
+                tools=[RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL],
+                parallel_tool_calls=False,  # one action per step: easier to follow in the trace
+                reasoning_effort=effort,
+                max_completion_tokens=16000,
             )
-            u, cost = response.usage, _cost(response.model, response.usage)
+            choice, u = response.choices[0], response.usage
+            msg = choice.message
+            cost, known = _cost(response.model, u)
+            trace["price_known"] &= known
             totals = trace["totals"]
-            totals["input_tokens"] += u.input_tokens
-            totals["output_tokens"] += u.output_tokens
-            totals["cache_read_tokens"] += u.cache_read_input_tokens or 0
-            totals["cache_write_tokens"] += u.cache_creation_input_tokens or 0
+            cached = (u.prompt_tokens_details.cached_tokens or 0) if u.prompt_tokens_details else 0
+            reasoning = (u.completion_tokens_details.reasoning_tokens or 0) if u.completion_tokens_details else 0
+            totals["prompt_tokens"] += u.prompt_tokens
+            totals["cached_tokens"] += cached
+            totals["completion_tokens"] += u.completion_tokens
+            totals["reasoning_tokens"] += reasoning
             totals["cost_usd"] = round(totals["cost_usd"] + cost, 5)
-            record = {"step": step, "model": response.model, "stop_reason": response.stop_reason,
+            record = {"step": step, "model": response.model, "finish_reason": choice.finish_reason,
                       "latency_s": round(time.monotonic() - t0, 2), "cost_usd": round(cost, 5),
-                      "usage": u.model_dump(include={"input_tokens", "output_tokens", "cache_read_input_tokens",
-                                                     "cache_creation_input_tokens"}),
-                      "text": [b.text for b in response.content if b.type == "text"], "tool_calls": []}
+                      "usage": {"prompt_tokens": u.prompt_tokens, "cached_tokens": cached,
+                                "completion_tokens": u.completion_tokens, "reasoning_tokens": reasoning},
+                      "text": msg.content, "refusal": msg.refusal, "tool_calls": []}
             trace["steps"].append(record)
-            # Append the full content (thinking blocks included) unchanged: the API requires an append-only history.
-            messages.append({"role": "assistant", "content": response.content})
+            messages.append(msg.model_dump(exclude_none=True))  # assistant turn, including its tool calls
 
-            if response.stop_reason in ("refusal", "max_tokens"):
-                trace["stop_reason"] = response.stop_reason
+            if msg.refusal or choice.finish_reason in ("length", "content_filter"):
+                trace["stop_reason"] = "refusal" if msg.refusal else choice.finish_reason
                 break
-            tool_uses = [b for b in response.content if b.type == "tool_use"]
-            if not tool_uses:
+            if not msg.tool_calls:
                 messages.append({"role": "user", "content": NO_TOOL_CALL_NUDGE})
                 continue
 
-            results = []
-            for tu in tool_uses:
-                if tu.name == "run_python":
-                    out = run_python(tu.input["code"], data_path)
-                    content, is_error = _tool_output(out), not out.ok
-                    record["tool_calls"].append({"name": tu.name, "code": tu.input["code"], "result": out.model_dump()})
-                elif tu.name == "submit_answer":
-                    try:
-                        answer = AgentAnswer.model_validate(tu.input)
-                        content, is_error = "Answer accepted.", False
-                    except ValidationError as e:
-                        content, is_error = f"Answer rejected, fix and resubmit:\n{e}", True
-                    record["tool_calls"].append({"name": tu.name, "input": tu.input, "accepted": not is_error,
-                                                 "feedback": None if not is_error else content})
+            for call in msg.tool_calls:
+                name = call.function.name
+                try:
+                    args = json.loads(call.function.arguments)
+                except json.JSONDecodeError as e:
+                    content = f"ERROR: arguments were not valid JSON ({e}). Call the tool again."
+                    record["tool_calls"].append({"name": name, "raw_arguments": call.function.arguments, "error": content})
                 else:
-                    content, is_error = f"Unknown tool {tu.name!r}.", True
-                results.append({"type": "tool_result", "tool_use_id": tu.id, "content": content, "is_error": is_error})
+                    if name == "run_python":
+                        out = run_python(args["code"], data_path)
+                        content = _tool_output(out) if out.ok else "ERROR:\n" + _tool_output(out)
+                        record["tool_calls"].append({"name": name, "code": args["code"], "result": out.model_dump()})
+                    elif name == "submit_answer":
+                        try:
+                            answer = AgentAnswer.model_validate(args)
+                            content = "Answer accepted."
+                        except ValidationError as e:
+                            content = f"ERROR: answer rejected, fix and resubmit:\n{e}"
+                        record["tool_calls"].append({"name": name, "input": args, "accepted": answer is not None,
+                                                     "feedback": None if answer else content})
+                    else:
+                        content = f"ERROR: unknown tool {name!r}."
+                # Every tool call must get a reply message with its id, or the next request is rejected.
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
 
             if answer is not None:
                 trace["stop_reason"] = "submitted"
@@ -119,10 +141,9 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
             if totals["cost_usd"] >= MAX_COST_USD:
                 trace["stop_reason"] = "cost_budget"
                 break
-            messages.append({"role": "user", "content": results})
         else:
             trace["stop_reason"] = "max_steps"
-    except anthropic.APIError as e:  # raised only after the SDK's own retries are used up
+    except openai.OpenAIError as e:  # missing key, or an API error after the SDK's retries are used up
         trace["stop_reason"] = f"api_error: {type(e).__name__}: {e}"
     finally:
         trace["answer"] = answer.model_dump(mode="json") if answer else None

@@ -18,7 +18,7 @@ Status:
 
 Confidence: "high" if the result does not depend on contestable choices; "medium" if a reasonable different assumption would change it noticeably; "low" otherwise."""
 
-RUN_PYTHON_TOOL = {
+RUN_PYTHON_TOOL = {"type": "function", "function": {
     "name": "run_python",
     "description": (
         "Run Python code in a fresh process. The data is preloaded as the pandas DataFrame `df`; "
@@ -26,21 +26,21 @@ RUN_PYTHON_TOOL = {
         "Long output is truncated. Each call has a time limit."
     ),
     "strict": True,
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {"code": {"type": "string", "description": "Python code to run."}},
         "required": ["code"],
         "additionalProperties": False,
     },
-}
+}}
 
 _NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
-SUBMIT_ANSWER_TOOL = {
+SUBMIT_ANSWER_TOOL = {"type": "function", "function": {
     "name": "submit_answer",
     "description": "Submit the final answer. Call exactly once, after your analysis is complete.",
     "strict": True,
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "status": {"type": "string", "enum": ["answered", "needs_clarification", "cannot_answer"]},
@@ -66,6 +66,6 @@ SUBMIT_ANSWER_TOOL = {
         "required": ["status", "answer", "result", "key_numbers", "assumptions", "confidence", "clarifying_question"],
         "additionalProperties": False,
     },
-}
+}}
 
 NO_TOOL_CALL_NUDGE = "Continue the analysis with run_python, or call submit_answer if you are done. Do not reply in plain text."

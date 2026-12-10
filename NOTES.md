@@ -18,7 +18,7 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 
 ## Plan
 1. Contracts and code tool ✅
-2. Thinnest end-to-end slice: an API loop with run_python and submit_answer, plus traces ✅ (plumbing tested with a scripted fake model; live run waiting on an API key)
+2. Thinnest end-to-end slice: an API loop with run_python and submit_answer, plus traces ✅ (moved to OpenAI; plumbing tested with real OpenAI response types; live run pending on the Mac)
 3. Code checks the answer: schema, every number traced to a tool output, budgets, capped retry, then needs_review
 4. Eval suite: about 12 questions with independently computed references; one command, several runs
 5. Self-checks and robustness: profile first, cross-check, backoff on transient errors
@@ -28,10 +28,11 @@ Data facts found (by us, for writing reference answers; none are coded into the 
 - **D1 Answer contract (Pydantic).** A three-way `status` (answered / needs_clarification / cannot_answer), a machine-checkable `result`, `key_numbers`, `assumptions`, and `confidence` as high/medium/low. A validator enforces that status matches the fields. Reason: abstaining is a valid result, and the eval needs fields it can parse, not prose.
 - **D2 Code runs in a fresh subprocess per call.** It has a timeout, only printed output is returned, output over 6k characters is truncated (head and tail kept), and the traceback tail is returned on error. Reason: no hidden state between calls, every traced snippet can be re-run, and a hang can't stall the agent. Gap: a subprocess is not a security sandbox.
 - **D3 Generic loader and profiler.** Excel sheets with identical columns are stacked into one table with a `_source_sheet` provenance column, and the result is cached as Parquet (40s on first load, then 0.4s). The profiler reports nulls, ranges, negative and zero counts, duplicates and value formats, with no dataset knowledge. Reason: the agent has to find the messy parts itself and work on tomorrow's data.
-- **D4 Our own loop over the Messages API.** No framework, no SDK Tool Runner, no Managed Agents. Reason: the rules forbid agent frameworks and require our own code tool. The loop is about 60 lines, so every step is visible and we control logging, budgets and validation.
-- **D5 The final answer comes through a `submit_answer` tool, checked twice.** The API enforces the JSON shape (strict schema), then Pydantic enforces the rules between fields. A rejected answer goes back to the model as an error so it can fix it. Opus 5.5 can't be forced to call a tool, so the loop checks that a call happened and nudges the model if not.
-- **D6 Model claude-opus-5-5 at medium effort, with prompt caching and hard caps** (15 steps, $0.50). Reason: accuracy matters most, and caching makes repeated steps cheap (cache reads cost $0.20/M tokens against $4/M fresh). The SDK retries 429/5xx/timeouts (max_retries=3). Server-side refusal fallback is on. Effort and model are settings we will tune with the eval.
+- **D4 Our own loop over the model API.** No framework and no SDK agent helpers. Reason: the rules forbid frameworks and require our own code tool. The loop is about 80 lines, so every step is visible and we control logging, budgets and validation. Only the model call and the token accounting depend on the provider.
+- **D5 The final answer comes through a `submit_answer` tool, checked twice.** Strict function schema at the API, then Pydantic rules between fields. Rejected answers and malformed JSON arguments go back to the model as `ERROR:` tool replies so it can fix them. A reply with no tool call gets a nudge.
+- **D6 Provider OpenAI (the interviewers' capped key), default model gpt-5 at medium reasoning effort, one tool call per step, hard caps** (15 steps, $0.50). OpenAI caches repeated prompt prefixes automatically, so later steps cost less. The SDK retries connection errors, 429 and 5xx (max_retries=3). Prices sit in a table that has to be checked against OpenAI's pricing page. An unknown model is costed high and flagged, so the cap errs on the safe side. Model and effort are settings we will tune with the eval.
 - **D7 One JSON trace per run**: every step's text, code, tool output, tokens, cost and latency, plus the final answer and why the run stopped. Saved in a `finally` block, so failed runs leave a trace too.
+- **D9 Switched from Anthropic to OpenAI** because the interviewers' key is OpenAI. Only `loop.py` and the tool wrapper format changed; the tools, contract, validation and traces did not. That shows the design isn't tied to one vendor.
 - **D8 A generic system prompt**: it lists data-quality checks any analyst would make, with nothing about this dataset. Explicit cross-check rules are deliberately left for stage 5, so we can measure what they add.
 
 ## Eval results
@@ -41,7 +42,7 @@ _Not yet._
 - The subprocess has no memory or filesystem limits, so model-written code is trusted. Fix: a container, or `resource` limits plus a read-only mount.
 - Multi-sheet workbooks whose sheets have different columns are rejected rather than handled.
 - Nothing checks yet that the numbers come from tool output, which is what stage 3 adds. Right now the model could make up a number with a valid shape.
-- Cost per question is an estimate until the first live run.
+- Cost per question is an estimate until the first live run. The default model name and prices are unverified against the current OpenAI catalogue.
 - The profiler is a single pass over the full data. Fine at 1M rows; at 100M+ we'd sample or push the work to DuckDB.
 
 ## Next steps with more time
