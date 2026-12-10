@@ -5,7 +5,9 @@ import sqlite3
 
 import pandas as pd
 
-df = pd.read_parquet("data/online_retail_II.parquet")
+from agent.data import prepare
+
+df = pd.read_parquet(prepare("data/online_retail_II.xlsx"))  # builds the Parquet cache if it is missing
 source = [c for c in df.columns if c != "_source_sheet"]
 con = sqlite3.connect(":memory:")
 d = df[source].rename(columns={"Customer ID": "cust"}).assign(InvoiceDate=lambda x: x.InvoiceDate.astype(str))

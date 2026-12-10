@@ -16,13 +16,15 @@ from pathlib import Path
 
 import pandas as pd
 
-DATA = Path("data/online_retail_II.parquet")
+from agent.data import prepare
+
+RAW = Path("data/online_retail_II.xlsx")
 OUT = Path("evals/questions.json")
 PRODUCT_CODE = r"^\d{5}"
 
 
 def load_variants() -> dict[str, pd.DataFrame]:
-    df = pd.read_parquet(DATA)
+    df = pd.read_parquet(prepare(RAW))  # builds the Parquet cache from the raw file if it is missing
     source = [c for c in df.columns if c != "_source_sheet"]
     overlap = (df["_source_sheet"] == "Year 2010-2011") & (df["InvoiceDate"] < "2010-12-10")
     raw = {"all": df.drop_duplicates(source), "overlap": df[~overlap], "none": df}  # "none" = known-wrong
