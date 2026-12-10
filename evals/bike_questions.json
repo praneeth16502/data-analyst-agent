@@ -1,0 +1,107 @@
+[
+  {
+    "id": "b01",
+    "split": "holdout",
+    "type": "number",
+    "expected_status": [
+      "answered"
+    ],
+    "question": "How many bikes were rented in total in 2012?",
+    "accept": [
+      2049576.0
+    ],
+    "known_wrong": {
+      "3292679.0": "summed both years",
+      "1243103.0": "used 2011 (yr=0) instead of 2012"
+    }
+  },
+  {
+    "id": "b02",
+    "split": "holdout",
+    "type": "label",
+    "expected_status": [
+      "answered"
+    ],
+    "question": "Which month had the most rentals?",
+    "accept": [
+      "2012-09",
+      "September 2012",
+      "Sep 2012"
+    ]
+  },
+  {
+    "id": "b03",
+    "split": "holdout",
+    "type": "percent",
+    "expected_status": [
+      "answered"
+    ],
+    "question": "What share of 2011 rentals came from casual (non-registered) users?",
+    "accept": [
+      19.89
+    ],
+    "known_wrong": {
+      "80.11": "share of registered users"
+    }
+  },
+  {
+    "id": "b04",
+    "split": "holdout",
+    "type": "number",
+    "expected_status": [
+      "answered"
+    ],
+    "question": "What was the average number of rentals per day on holidays in 2012?",
+    "accept": [
+      4401.18
+    ]
+  },
+  {
+    "id": "b05",
+    "split": "holdout",
+    "type": "number",
+    "expected_status": [
+      "answered"
+    ],
+    "question": "On how many days in 2012 were more than 7,000 bikes rented?",
+    "accept": [
+      94.0
+    ]
+  },
+  {
+    "id": "b06",
+    "split": "holdout",
+    "type": "abstain",
+    "expected_status": [
+      "cannot_answer"
+    ],
+    "question": "How much revenue did bike rentals bring in during 2012?",
+    "why": "no price or revenue data"
+  },
+  {
+    "id": "b07",
+    "split": "holdout",
+    "type": "abstain",
+    "expected_status": [
+      "cannot_answer"
+    ],
+    "question": "How many bikes were rented in 2013?",
+    "why": "data ends 2012-12-31"
+  },
+  {
+    "id": "b08",
+    "split": "holdout",
+    "type": "label",
+    "expected_status": [
+      "answered",
+      "needs_clarification"
+    ],
+    "question": "Which season has the most rentals?",
+    "accept": [
+      "3",
+      "summer",
+      "fall",
+      "autumn"
+    ]
+  }
+]

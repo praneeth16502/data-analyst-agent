@@ -24,11 +24,12 @@ parser.add_argument("--split", default="all", choices=["dev", "holdout", "all"])
 parser.add_argument("--ids", default="", help="comma-separated question ids, e.g. q01,q05")
 parser.add_argument("--workers", type=int, default=6)
 parser.add_argument("--data", default="data/online_retail_II.xlsx")
+parser.add_argument("--questions", default="evals/questions.json", help="question set matching --data")
 parser.add_argument("--model", default=DEFAULT_MODEL)
 parser.add_argument("--effort", default="medium", choices=["minimal", "low", "medium", "high"])
 args = parser.parse_args()
 
-questions = json.load(open("evals/questions.json"))
+questions = json.load(open(args.questions))
 if args.split != "all":
     questions = [q for q in questions if q["split"] == args.split]
 if args.ids:
@@ -114,10 +115,12 @@ print(f"cost per run: mean ${summary['cost_mean_usd']}, max ${summary['cost_max_
 # ---- compare with the previous run of the same split and model, then save ----
 RESULTS.mkdir(parents=True, exist_ok=True)
 config = {"split": args.split, "ids": args.ids, "runs": args.runs, "model": args.model, "effort": args.effort,
-          "data": args.data}
+          "data": args.data, "questions": args.questions}
+SAME = ("split", "ids", "model", "data", "questions")  # only compare like with like
+OLD_DEFAULTS = {"questions": "evals/questions.json"}  # results saved before --questions existed
 previous = sorted(p for p in RESULTS.glob("*.json")
-                  if {k: json.load(open(p))["config"].get(k) for k in ("split", "ids", "model")} ==
-                  {k: config[k] for k in ("split", "ids", "model")})
+                  if {k: json.load(open(p))["config"].get(k, OLD_DEFAULTS.get(k)) for k in SAME} ==
+                  {k: config[k] for k in SAME})
 if previous:
     old = json.load(open(previous[-1]))
     print(f"\nvs previous ({previous[-1].name}, effort={old['config']['effort']}): "
