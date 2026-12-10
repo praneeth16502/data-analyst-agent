@@ -109,22 +109,25 @@ def build() -> list[dict]:
     qs.append(dict(id="q06", split="dev", type="number_set", expected_status=["answered", "needs_clarification"],
                    question="Average order value in the top 3 countries.", accept=[list(x) for x in {tuple(x) for x in sets}]))
 
-    # Q7 product with the highest cancellation rate, among products with >= 100 units sold
+    # Q7 product with the highest cancellation rate, among products with >= 100 units sold.
+    # Reading "capped": a rate above 100% (more cancelled than sold) is impossible within the data, e.g. units
+    # sold before the data starts; excluding such products is defensible. Ties at the top are all accepted.
     labels, wrong = set(), {}
-    for dd in ["all", "overlap"]:
+    for dd, key, products_only, capped in product(["all", "overlap"], ["StockCode", "Description"],
+                                                  [True, False], [False, True]):
         d = V[dd]
-        for key in ["StockCode", "Description"]:
-            for products_only in [True, False]:
-                x = d[d["StockCode"].str.match(PRODUCT_CODE)] if products_only else d
-                sold = x[~x["cancel"] & (x["Quantity"] > 0)].groupby(key)["Quantity"].sum()
-                canc = -x[x["cancel"]].groupby(key)["Quantity"].sum()
-                rate = (canc.reindex(sold.index).fillna(0) / sold)[sold >= 100]
-                top = rate.idxmax()
-                code_desc = d[d[key] == top][["StockCode", "Description"]].dropna().iloc[0]
-                if products_only:
-                    labels |= {str(code_desc["StockCode"]), str(code_desc["Description"])}
-                else:
-                    wrong[str(top)] = "not a product (fee/discount code)"
+        x = d[d["StockCode"].str.match(PRODUCT_CODE)] if products_only else d
+        sold = x[~x["cancel"] & (x["Quantity"] > 0)].groupby(key)["Quantity"].sum()
+        canc = -x[x["cancel"]].groupby(key)["Quantity"].sum()
+        rate = (canc.reindex(sold.index).fillna(0) / sold)[sold >= 100]
+        if capped:
+            rate = rate[rate <= 1]
+        for top in rate[rate >= rate.max() - 1e-12].index:
+            code_desc = d[d[key] == top][["StockCode", "Description"]].dropna().iloc[0]
+            if products_only:
+                labels |= {str(code_desc["StockCode"]), str(code_desc["Description"])}
+            elif not pd.Series([str(code_desc["StockCode"])]).str.match(PRODUCT_CODE).iloc[0]:
+                wrong[str(top)] = "not a product (fee/discount code)"
     qs.append(dict(id="q07", split="dev", type="label", expected_status=["answered"],
                    question="Which product has the highest cancellation rate, among products with at least 100 units sold?",
                    accept=sorted(labels), known_wrong=wrong))

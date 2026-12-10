@@ -33,6 +33,8 @@ def ans(status="answered", result=None, key_numbers=(), assumptions=(), text="",
     ("q06", ans(result=412.78, key_numbers=[412.78, 1052.34, 2419.38]), "pass", "valid reading"),
     ("q06", ans(result=412.78, key_numbers=[412.78, 1052.34, 999.0]), "wrong", "no valid reading"),
     ("q07", ans(result="BLACK CHERRY LIGHTS"), "pass", "label"),
+    ("q07", ans(result=["PAPER CRAFT , LITTLE BIRDIE", "LITTLE FLOWER SHOPPER BAG"]), "pass", "label"),  # capped reading, tie
+    ("q07", ans(result="23843"), "pass", "label"),
     ("q07", ans(result="Discount"), "wrong", "not a product"),
     ("q07", ans(result="D"), "wrong", "not a product"),
     ("q07", ans(result="DISCOUNTED BAG"), "wrong", "matches none"),          # 'd' must not match inside words

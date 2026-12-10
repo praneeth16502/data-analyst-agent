@@ -196,9 +196,13 @@
     ],
     "question": "Which product has the highest cancellation rate, among products with at least 100 units sold?",
     "accept": [
+      "20715",
+      "23843",
       "79323B",
       "79323W",
       "BLACK CHERRY LIGHTS",
+      "LITTLE FLOWER SHOPPER BAG",
+      "PAPER CRAFT , LITTLE BIRDIE",
       "WHITE CHERRY LIGHTS"
     ],
     "known_wrong": {

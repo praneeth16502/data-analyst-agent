@@ -33,6 +33,13 @@ checks = {
                            -SUM(CASE WHEN Invoice LIKE 'C%' THEN Quantity ELSE 0 END) canc
                     FROM t WHERE StockCode GLOB '[0-9][0-9][0-9][0-9][0-9]*' GROUP BY StockCode)
                   WHERE sold >= 100 ORDER BY canc * 1.0 / sold DESC LIMIT 1"""),
+    # Q7, "capped" reading: rates above 100% (more cancelled than sold) excluded as a data artifact.
+    "q07 capped": one("""SELECT StockCode FROM (
+                    SELECT StockCode,
+                           SUM(CASE WHEN Invoice NOT LIKE 'C%' AND Quantity > 0 THEN Quantity ELSE 0 END) sold,
+                           -SUM(CASE WHEN Invoice LIKE 'C%' THEN Quantity ELSE 0 END) canc
+                    FROM t WHERE StockCode GLOB '[0-9][0-9][0-9][0-9][0-9]*' GROUP BY StockCode)
+                  WHERE sold >= 100 AND canc <= sold ORDER BY canc * 1.0 / sold DESC LIMIT 1"""),
     "q08": round(-one("SELECT SUM(Quantity*Price) FROM t WHERE Invoice LIKE 'C%' AND substr(InvoiceDate,1,4)='2011'"), 2),
     "q13": float(one("SELECT COUNT(DISTINCT Invoice) FROM t WHERE Invoice LIKE 'C%' AND substr(InvoiceDate,1,4)='2011'")),
     "q14": round(one(f"SELECT SUM(Quantity*Price) / COUNT(DISTINCT Invoice) {sale} AND substr(InvoiceDate,1,4)='2011'"), 2),
@@ -41,7 +48,7 @@ checks = {
 questions = {q["id"]: q for q in json.load(open("evals/questions.json"))}
 failed = 0
 for qid, sql_value in checks.items():
-    accept = questions[qid]["accept"]
+    accept = questions[qid.split()[0]]["accept"]
     if isinstance(sql_value, list):
         ok = sql_value in accept
     elif isinstance(sql_value, str):
