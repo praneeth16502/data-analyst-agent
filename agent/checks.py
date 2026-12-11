@@ -5,6 +5,8 @@ actually printed by its code (or that appears in the question or the data profil
 Rule 2 (names): every name in a list/text result must appear in printed output.
 Rule 3 (reproduction): the headline result should appear in at least two separate code runs.
 Each run is a fresh process, so a second appearance means it was computed again, not just re-printed.
+Rule 5 (typed in): a headline number that appears as a literal in the agent's code may not have been
+computed from the data. Soft, like plausibility.
 Rule 4 (plausibility): values must make sense for what they claim to be. "Hard" problems are never right
 (NaN, infinity, an empty result). "Soft" warnings are usually a wrong definition but can be true
 (a rate above 100%, a fractional count), so the agent is asked to investigate, not forced to change.
@@ -106,3 +108,23 @@ def check_plausibility(answer) -> tuple[list[str], list[str]]:
         if (unit in _COUNT_UNITS or _COUNT_LABEL.search(kn.label)) and abs(v - round(v)) > 1e-9:
             soft.append(f"{kn.label!r} = {v} is a count but not a whole number. Check what was counted.")
     return hard, soft
+
+
+def typed_in_code(result, codes: list[str]) -> list[str]:
+    """Soft warning if the numeric headline result appears as a literal in the agent's own code.
+
+    Provenance proves a number was printed, not computed: `print(9700000)` would pass it. A headline typed
+    into the code is usually copied from an earlier run (harmless) or made up (not). Small numbers and
+    years are skipped: they appear in code as thresholds and filters far more often than as answers.
+    """
+    if not isinstance(result, (int, float)) or abs(result) < 100:
+        return []
+    if float(result).is_integer() and 1900 <= abs(result) <= 2100:
+        return []
+    for code in codes:
+        code = re.sub(r"(?<=\d)_(?=\d)", "", code)  # Python allows 9_696_548.40 for 9696548.40
+        if any(is_rounded_copy(result, literal) for literal in extract_numbers(code)):
+            return [f"the result {result} appears as a number typed into your code, so it may not have been "
+                    "computed from df. Compute it from the data in a fresh run and print it. If it truly was "
+                    "computed (e.g. copied from an earlier run's output), resubmit and say so in assumptions."]
+    return []

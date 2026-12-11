@@ -11,7 +11,7 @@ No agent framework: a short loop over the OpenAI Chat Completions API with two t
 ```
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-export OPENAI_API_KEY=...        # your own Terminal only; the agent's code never sees it
+export OPENAI_API_KEY=...        # your own Terminal only; its value is redacted from anything the agent's code prints
 ```
 Data (not in git):
 - **Online Retail II:** download `online_retail_II.xlsx` from the UCI ML Repository (dataset 502) into `data/`.
@@ -53,21 +53,23 @@ python -m evals.build_bike_references
    - Hard: NaN, infinity or an empty result are rejected.
    - Soft: a rate outside 0–100% or a fractional count is sent back once to investigate. If the agent confirms the value, confidence is capped at medium.
 3. **Reproduction.** A result computed in only one code run gets at most medium confidence.
+   A headline number typed into the agent's code (e.g. `print(9700000)`) rather than computed is questioned once, like a soft plausibility warning.
 4. **Capped retry.** Up to 3 submissions with the problems fed back; after that, `needs_review`, never a silent guess.
 
 **Limits per question:**
 - 15 model steps;
-- $0.50 cost;
+- $0.50 cost, enforced **before** each model call: output tokens are capped to what the remaining budget can pay for, and the loop stops if that is too little;
 - 60 s per code run.
 
-**Safety:**
+**Safety (guards against accidents and casual attempts, not a sandbox):**
 - Code runs in a fresh process, in an empty temporary folder, against a read-only copy of the data.
-- It gets only an allowlist of environment variables, so no API keys.
+- Its environment has only an allowlist of variables. Secret values (API keys, tokens) are also redacted from everything it prints, because same-user code can still find them elsewhere, e.g. in its parent's environment.
+- **Not isolated:** it runs as the same user, with network access and no memory limit. Determined code can read files it can reach (including the data's location and the raw source file) and send data over the network. Real isolation needs a container with no network, or a separate user. See NOTES.md.
 
 ## Layout
 ```
 agent/    schemas.py (answer contract) · data.py (generic loader) · tools.py (code runner, profiler)
-          prompts.py · checks.py (provenance, plausibility) · loop.py (agent loop, traces, cost)
+          prompts.py · checks.py (provenance, plausibility, typed-in) · loop.py (agent loop, traces, cost cap)
 evals/    questions + answer keys, SQL verification, scorer
 ask.py    one question        eval.py   the whole eval        tests/   offline tests
 ```

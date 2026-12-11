@@ -16,9 +16,26 @@ from agent.schemas import ToolResult
 MAX_OUTPUT_CHARS = 6000
 PROFILE_VERSION = 2  # bump when profile() output changes, so cached profiles are rebuilt
 DEFAULT_TIMEOUT_S = 60
-# The model-written code gets only these environment variables. Everything else (API keys, tokens,
-# cloud credentials) stays out of its reach: an allowlist, so a new secret is hidden by default.
+# The model-written code gets only these environment variables, so secrets are not in ITS environment.
+# That is not enough on its own: code running as the same user can read its parent's environment
+# (e.g. /proc/<ppid>/environ on Linux). So secret values are also removed from everything it prints (below).
+# Neither is a sandbox: real isolation needs a container or a separate user.
 SAFE_ENV_VARS = ("PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
+REDACTED = "[REDACTED]"
+
+
+def _secret_values() -> list[str]:
+    """Values of this process's secret-looking environment variables, longest first."""
+    values = {v for k, v in os.environ.items() if _SECRET_NAME.search(k) and len(v) >= 8}
+    return sorted(values, key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    """Remove the exact value of every secret from text the model (and the trace) will see."""
+    for value in _secret_values():
+        text = text.replace(value, REDACTED)
+    return text
 
 # Runs in a fresh Python process for every call: no state leaks between calls,
 # and every snippet in a trace can be re-run on its own.
@@ -28,7 +45,7 @@ pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 50)
 pd.set_option("display.max_rows", 60)
 df = pd.read_parquet(sys.argv[1])
-del sys.argv[1:]  # the agent's code does not get the data file's location
+del sys.argv[1:]  # not in sys.argv (still visible to determined code, e.g. via /proc/self/cmdline)
 code = sys.stdin.read()
 exec(compile(code, "<agent_code>", "exec"), {"df": df, "pd": pd, "np": np, "__name__": "__main__"})
 """
@@ -47,7 +64,8 @@ def run_python(code: str, data_path: str | Path, timeout_s: int = DEFAULT_TIMEOU
     start = time.monotonic()
     try:
         # Run in an empty temporary folder: relative paths like "data/..." lead nowhere, and any file the
-        # code writes is thrown away. Together with the read-only data file, this protects the data from accidents.
+        # code writes there is thrown away. With the read-only cache, this protects the data from accidents,
+        # not from deliberate attempts: absolute paths still work. Real isolation needs a container.
         with tempfile.TemporaryDirectory() as workdir:
             proc = subprocess.run(
                 [sys.executable, "-c", _HARNESS, str(parquet.resolve())],
@@ -57,8 +75,8 @@ def run_python(code: str, data_path: str | Path, timeout_s: int = DEFAULT_TIMEOU
     except subprocess.TimeoutExpired:
         return ToolResult(ok=False, stdout="", stderr=f"Timed out after {timeout_s}s. Simplify or vectorise the code.",
                           duration_s=round(time.monotonic() - start, 2), timed_out=True)
-    stdout, truncated = _truncate(proc.stdout)
-    stderr = proc.stderr[-3000:]  # the end of a traceback holds the actual error
+    stdout, truncated = _truncate(redact(proc.stdout))  # redact before truncating: no half-secrets survive
+    stderr = redact(proc.stderr)[-3000:]  # the end of a traceback holds the actual error
     if proc.returncode == 0 and not stdout.strip():
         stderr = (stderr + "\nCode ran but printed nothing. Use print() to see results.").strip()
     return ToolResult(ok=proc.returncode == 0, stdout=stdout, stderr=stderr,

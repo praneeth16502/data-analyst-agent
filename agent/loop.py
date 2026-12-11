@@ -10,7 +10,7 @@ import openai
 from pydantic import ValidationError
 
 from agent.prompts import NO_TOOL_CALL_NUDGE, RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL, SYSTEM_PROMPT
-from agent.checks import check_plausibility, check_provenance, reproduction_count
+from agent.checks import check_plausibility, check_provenance, reproduction_count, typed_in_code
 from agent.schemas import AgentAnswer, Status
 from agent.tools import profile_text, run_python
 
@@ -47,6 +47,23 @@ def _cost(model: str, usage) -> tuple[float, bool]:
     return cost, known
 
 
+MAX_OUTPUT_TOKENS = 16000  # per model call, reasoning included
+MIN_OUTPUT_TOKENS = 2000   # below this a step can't do useful work: stop instead of starting it
+
+
+def _output_budget(messages: list, model: str, spent: float) -> int:
+    """Largest max_completion_tokens that cannot push the question over MAX_COST_USD.
+
+    Worst case for the next call: every input token uncached, estimated generously at 2 characters per
+    token (real text and code average 3-4), plus every output token at the output price. So the cap is
+    hard: checking cost only after a call could overshoot by a whole call (up to ~$0.20 at gpt-5 prices).
+    """
+    p_in, _, p_out = _price(model)[0]
+    input_cost = len(json.dumps(messages, default=str)) / 2 * p_in / 1e6
+    affordable = (MAX_COST_USD - spent - input_cost) * 1e6 / p_out
+    return int(min(MAX_OUTPUT_TOKENS, affordable))
+
+
 def _tool_output(result) -> str:
     parts = [result.stdout.strip()]
     if result.stderr.strip():
@@ -64,7 +81,8 @@ def _save_trace(trace: dict) -> Path:
 
 
 def review_submission(args: dict, sources: list[str], outputs: list[str], last_attempt: bool,
-                      warned: set[str] | None = None) -> tuple[AgentAnswer | None, list[str]]:
+                      warned: set[str] | None = None,
+                      codes: list[str] | None = None) -> tuple[AgentAnswer | None, list[str]]:
     """Check a submitted answer in code. Returns (accepted answer or None, problems found).
 
     Before the last attempt, any problem rejects the answer so the model can fix it.
@@ -82,6 +100,8 @@ def review_submission(args: dict, sources: list[str], outputs: list[str], last_a
 
     provenance = check_provenance(candidate, sources)
     hard, soft = check_plausibility(candidate) if candidate.status == Status.answered else ([], [])
+    if candidate.status == Status.answered:
+        soft += typed_in_code(candidate.result, codes or [])
     new_soft = [w for w in soft if w not in warned]
     warned.update(soft)
     problems = provenance + hard
@@ -130,6 +150,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
         {"role": "user", "content": f"Data profile:\n{profile}\n\nQuestion: {asked}"},
     ]
     outputs: list[str] = []  # printed output of every code run, in order
+    codes: list[str] = []    # the code of every run, to spot results typed in rather than computed
     submissions, gave_up = 0, False
     warned: set[str] = set()  # soft plausibility warnings already shown to the model
     trace = {"question": question, "context": context, "data_path": str(data_path), "model": model, "effort": effort,
@@ -142,6 +163,10 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
         # The SDK retries connection errors, 408/409/429 and 5xx with backoff; it raises if the key is missing.
         client = client or openai.OpenAI(max_retries=3, timeout=180)
         for step in range(1, MAX_STEPS + 1):
+            budget = _output_budget(messages, model, trace["totals"]["cost_usd"])
+            if budget < MIN_OUTPUT_TOKENS:
+                trace["stop_reason"] = "cost_budget"
+                break
             t0 = time.monotonic()
             response = client.chat.completions.create(
                 model=model,
@@ -149,7 +174,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                 tools=[RUN_PYTHON_TOOL, SUBMIT_ANSWER_TOOL],
                 parallel_tool_calls=False,  # one action per step: easier to follow in the trace
                 reasoning_effort=effort,
-                max_completion_tokens=16000,
+                max_completion_tokens=budget,  # never more than the remaining budget can pay for
             )
             choice, u = response.choices[0], response.usage
             msg = choice.message
@@ -188,6 +213,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                 else:
                     if name == "run_python":
                         out = run_python(args["code"], data_path)
+                        codes.append(args["code"])
                         content = _tool_output(out) if out.ok else "ERROR:\n" + _tool_output(out)
                         if out.stdout.strip():
                             outputs.append(out.stdout)  # what the model saw; the source of truth for checks
@@ -195,7 +221,7 @@ def run_agent(question: str, data_path: str, model: str = DEFAULT_MODEL, effort:
                     elif name == "submit_answer":
                         submissions += 1
                         last_attempt = submissions >= MAX_SUBMISSIONS
-                        answer, problems = review_submission(args, [profile, asked] + outputs, outputs, last_attempt, warned)
+                        answer, problems = review_submission(args, [profile, asked] + outputs, outputs, last_attempt, warned, codes)
                         if answer is not None:
                             content = "Answer accepted."
                         elif last_attempt:

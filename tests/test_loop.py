@@ -24,10 +24,11 @@ def _completion(i, tool=None, args=None, text=None):
 
 class FakeModel:
     def __init__(self, script):
-        self.script, self.requests = [_completion(i, *s) for i, s in enumerate(script)], []
+        self.script, self.requests, self.kwargs = [_completion(i, *s) for i, s in enumerate(script)], [], []
 
     def create(self, **kw):
         self.requests.append(list(kw["messages"]))  # snapshot: the loop keeps appending to the same list
+        self.kwargs.append({k: v for k, v in kw.items() if k != "messages"})
         return self.script[len(self.requests) - 1]
 
 
@@ -145,3 +146,31 @@ def test_context_reaches_the_model_and_counts_as_a_source(data):
     assert "use 1.27 USD per GBP" in fake.requests[0][1]["content"]
     assert trace["context"] == "use 1.27 USD per GBP"
     assert answer is not None and not answer.needs_review  # 1.27 is traceable to the user's context
+
+
+
+def test_cost_cap_limits_output_tokens_to_the_remaining_budget(data, monkeypatch):
+    _, _, fake = run([TOTAL, TOTAL, ("submit_answer", submit(350.75, 350.75))], data)
+    assert fake.kwargs[0]["max_completion_tokens"] == loop.MAX_OUTPUT_TOKENS  # plenty of budget
+    monkeypatch.setattr(loop, "MAX_COST_USD", 0.03)  # $0.03 buys < 3,000 output tokens at $10/M
+    _, _, fake = run([TOTAL, TOTAL, ("submit_answer", submit(350.75, 350.75))], data)
+    assert loop.MIN_OUTPUT_TOKENS <= fake.kwargs[0]["max_completion_tokens"] < 3000
+
+
+def test_cost_cap_stops_before_a_call_it_cannot_afford(data, monkeypatch):
+    monkeypatch.setattr(loop, "MAX_COST_USD", 0.01)  # not enough for a useful step
+    answer, trace, fake = run([TOTAL], data)
+    assert answer is None and trace["stop_reason"] == "cost_budget"
+    assert fake.requests == [] and trace["totals"]["cost_usd"] == 0.0  # no call was made, nothing spent
+
+
+
+TYPED = ("run_python", {"code": "print('total', 9700000)"})
+
+
+def test_number_typed_into_code_is_questioned_then_capped(data):
+    # Provenance alone would accept this: 9700000 was printed. But it was typed in, not computed from df.
+    answer, trace, fake = run([TYPED, TYPED, ("submit_answer", submit(9700000.0, 9700000.0)),
+                               ("submit_answer", submit(9700000.0, 9700000.0))], data)
+    assert "typed into your code" in fake.requests[3][-1]["content"]
+    assert answer.confidence == "medium" and any("typed into your code" in c for c in answer.code_checks)

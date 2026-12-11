@@ -1,6 +1,6 @@
 import pytest
 
-from agent.checks import check_plausibility, check_provenance, extract_numbers, is_rounded_copy, reproduction_count
+from agent.checks import check_plausibility, check_provenance, typed_in_code, extract_numbers, is_rounded_copy, reproduction_count
 from agent.schemas import AgentAnswer, KeyNumber
 
 
@@ -70,3 +70,17 @@ def test_plausibility_hard_problems_are_never_right():
 def test_plausibility_soft_warnings(label, value, unit, warned):
     _, soft = check_plausibility(answer(result=value, key_numbers=[KeyNumber(label=label, value=value, unit=unit)]))
     assert bool(soft) == warned, soft
+
+
+
+@pytest.mark.parametrize("result, codes, warned", [
+    (9700000.0, ["print(9700000)"], True),                        # typed in, not computed
+    (9696548.4, ["x = 9696548.40\nprint(x)"], True),              # a plain literal
+    (9696548.4, ["x = 9_696_548.40\nprint(x)"], True),            # the same, written with underscores
+    (9696548.4, ["print(df.rev.sum())"], False),                   # computed: fine
+    (2011.0, ["print(df[df.year == 2011].shape)"], False),         # years are filters, not answers
+    (66.45, ["print(66.45)"], False),                               # small numbers: too common to judge
+    ("United Kingdom", ["print('United Kingdom')"], False),        # only numeric results are checked
+])
+def test_typed_in_code(result, codes, warned):
+    assert bool(typed_in_code(result, codes)) == warned
